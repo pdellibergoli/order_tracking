@@ -1,12 +1,13 @@
 package com.paccotrack.app.data.tracking
 
+import com.paccotrack.app.data.repository.ParcelRepository
 import com.paccotrack.app.domain.model.Courier
 import com.paccotrack.app.domain.model.ShipmentStatus
-import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,28 +16,6 @@ class TrackingProviderParsingTest {
 
     private val client = OkHttpClient()
     private val json = Json { ignoreUnknownKeys = true }
-
-    @Test
-    fun demoProviderAdvancesThroughDeliveryLifecycle() = runTest {
-        val provider = DemoTrackingProvider()
-
-        val stage0 = provider.fetchTracking(
-            TrackingRequest("1Z999AA10123456784", Courier.UPS, isDemo = true, demoStage = 0)
-        ) as TrackingFetchResult.Success
-        assertEquals(ShipmentStatus.INFO_RECEIVED, stage0.status)
-
-        val stage2 = provider.fetchTracking(
-            TrackingRequest("1Z999AA10123456784", Courier.UPS, isDemo = true, demoStage = 1, advanceDemoStage = true)
-        ) as TrackingFetchResult.Success
-        assertEquals(ShipmentStatus.OUT_FOR_DELIVERY, stage2.status)
-        assertEquals(2, stage2.nextDemoStage)
-
-        val stage3 = provider.fetchTracking(
-            TrackingRequest("1Z999AA10123456784", Courier.UPS, isDemo = true, demoStage = 2, advanceDemoStage = true)
-        ) as TrackingFetchResult.Success
-        assertEquals(ShipmentStatus.DELIVERED, stage3.status)
-        assertTrue(stage3.events.size >= 5)
-    }
 
     @Test
     fun parsesSeventeenTrackPayload() {
@@ -169,26 +148,17 @@ class TrackingProviderParsingTest {
     }
 
     @Test
-    fun demoRefreshProducesIdenticalHashesWhenStageUnchanged() = runTest {
-        val provider = DemoTrackingProvider()
-        val anchor = 1_766_050_000_000L
+    fun eventHashesAndStateFingerprintsStayStableAcrossEquivalentRefreshes() {
+        val minuteStart = (1_766_050_020_000L / 60_000L) * 60_000L
+        val e1 = RawTrackingEvent(minuteStart + 10_000L, "In transito  Milano", "Milano", ShipmentStatus.IN_TRANSIT)
+        val e2 = RawTrackingEvent(minuteStart + 45_000L, "in transito  milano", "milano ", ShipmentStatus.IN_TRANSIT)
+        assertEquals(e1.computeHash(), e2.computeHash())
+        assertEquals(e1.semanticKey(), e2.semanticKey())
 
-        val first = provider.fetchTracking(
-            TrackingRequest("1Z999AA10123456784", Courier.UPS, isDemo = true, demoStage = 1, anchorEpochMs = anchor)
-        ) as TrackingFetchResult.Success
-        val second = provider.fetchTracking(
-            TrackingRequest("1Z999AA10123456784", Courier.UPS, isDemo = true, demoStage = 1, anchorEpochMs = anchor)
-        ) as TrackingFetchResult.Success
-
-        assertEquals(first.events.map { it.computeHash() }, second.events.map { it.computeHash() })
-        assertEquals(first.events.map { it.semanticKey() }, second.events.map { it.semanticKey() })
-        assertEquals(
-            com.paccotrack.app.data.repository.ParcelRepository.computeStateFingerprint(
-                first.status, first.statusDetail, first.lastLocation
-            ),
-            com.paccotrack.app.data.repository.ParcelRepository.computeStateFingerprint(
-                second.status, second.statusDetail, second.lastLocation
-            )
-        )
+        val fp1 = ParcelRepository.computeStateFingerprint(ShipmentStatus.IN_TRANSIT, "In transito  Milano", "Milano")
+        val fp2 = ParcelRepository.computeStateFingerprint(ShipmentStatus.IN_TRANSIT, "in transito milano", "milano")
+        val fp3 = ParcelRepository.computeStateFingerprint(ShipmentStatus.OUT_FOR_DELIVERY, "In consegna", "Milano")
+        assertEquals(fp1, fp2)
+        assertNotEquals(fp1, fp3)
     }
 }

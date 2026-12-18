@@ -3,6 +3,12 @@ package com.paccotrack.app.data.tracking
 import com.paccotrack.app.domain.model.Courier
 import com.paccotrack.app.domain.model.ShipmentStatus
 import java.security.MessageDigest
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 data class RawTrackingEvent(
     val timestampEpochMs: Long,
@@ -29,8 +35,7 @@ sealed class TrackingFetchResult {
         val estimatedDeliveryEpochMs: Long?,
         val events: List<RawTrackingEvent>,
         val detectedCourier: Courier? = null,
-        val providerName: String,
-        val nextDemoStage: Int? = null
+        val providerName: String
     ) : TrackingFetchResult()
 
     data class NotSupported(val reason: String) : TrackingFetchResult()
@@ -44,11 +49,7 @@ sealed class TrackingFetchResult {
 
 data class TrackingRequest(
     val trackingNumber: String,
-    val courier: Courier,
-    val isDemo: Boolean = false,
-    val demoStage: Int = 0,
-    val advanceDemoStage: Boolean = false,
-    val anchorEpochMs: Long = 0L
+    val courier: Courier
 )
 
 interface TrackingProvider {
@@ -60,7 +61,7 @@ interface TrackingProvider {
 enum class TrackingProviderMode(val labelIt: String, val descriptionIt: String) {
     AUTO(
         labelIt = "Automatico (Consigliato)",
-        descriptionIt = "Usa l'API aggregatore se configurata, poi connettori diretti e fallback Demo opzionale"
+        descriptionIt = "Usa l'API aggregatore se configurata, altrimenti i connettori diretti dei corrieri"
     ),
     AGGREGATOR_ONLY(
         labelIt = "Solo Aggregatore API",
@@ -69,10 +70,6 @@ enum class TrackingProviderMode(val labelIt: String, val descriptionIt: String) 
     DIRECT_ONLY(
         labelIt = "Solo Connettori Diretti",
         descriptionIt = "Interroga gli endpoint pubblici dei corrieri senza API key"
-    ),
-    DEMO(
-        labelIt = "Modalità Demo",
-        descriptionIt = "Simula spedizioni realistiche e aggiornamenti per testare subito l'app"
     );
 
     companion object {
@@ -88,5 +85,39 @@ enum class AggregatorType(val labelIt: String) {
     companion object {
         fun fromName(name: String?): AggregatorType =
             entries.firstOrNull { it.name == name } ?: SEVENTEEN_TRACK
+    }
+}
+
+internal object TrackingDateParser {
+    private val commonDateTimePatterns = listOf(
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"),
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"),
+        DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss"),
+        DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"),
+        DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm:ss"),
+        DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm")
+    )
+
+    fun parseToEpochMs(raw: String?): Long? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim()
+
+        runCatching { return Instant.parse(cleaned).toEpochMilli() }
+        runCatching { return OffsetDateTime.parse(cleaned).toInstant().toEpochMilli() }
+
+        val zone = ZoneId.systemDefault()
+        for (formatter in commonDateTimePatterns) {
+            runCatching {
+                val ldt = LocalDateTime.parse(cleaned, formatter)
+                return ldt.atZone(zone).toInstant().toEpochMilli()
+            }
+        }
+
+        runCatching {
+            val ld = LocalDate.parse(cleaned.take(10), DateTimeFormatter.ISO_LOCAL_DATE)
+            return ld.atTime(18, 0).atZone(zone).toInstant().toEpochMilli()
+        }
+
+        return null
     }
 }

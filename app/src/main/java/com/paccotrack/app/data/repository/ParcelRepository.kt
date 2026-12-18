@@ -65,9 +65,7 @@ class ParcelRepository(
         title: String,
         notes: String = "",
         manualEtaEpochMs: Long? = null,
-        customTrackingUrl: String? = null,
-        isDemo: Boolean = false,
-        initialDemoStage: Int = 1
+        customTrackingUrl: String? = null
     ): AddParcelResult {
         val normalized = CourierDetector.normalize(rawTrackingNumber)
         if (normalized.length < 5) {
@@ -78,9 +76,6 @@ class ParcelRepository(
         if (existing != null) {
             return AddParcelResult.Duplicate(existing.id)
         }
-
-        val settings = settingsRepository.getCurrentSettings()
-        val effectiveDemo = isDemo || settings.providerMode == TrackingProviderMode.DEMO
 
         val now = System.currentTimeMillis()
         val id = parcelDao.insertParcel(
@@ -93,8 +88,8 @@ class ParcelRepository(
                 statusDetail = "Recupero aggiornamenti in corso...",
                 estimatedDeliveryEpochMs = manualEtaEpochMs,
                 createdAtEpochMs = now,
-                isDemo = effectiveDemo,
-                demoStage = initialDemoStage,
+                isDemo = false,
+                demoStage = 0,
                 customTrackingUrl = customTrackingUrl?.trim()?.takeIf { it.isNotBlank() }
             )
         )
@@ -106,7 +101,6 @@ class ParcelRepository(
 
     suspend fun refreshParcel(
         parcelId: Long,
-        advanceDemoStage: Boolean = false,
         emitUpdate: Boolean = true
     ): RefreshParcelResult {
         val record = parcelDao.getParcelById(parcelId)
@@ -115,8 +109,7 @@ class ParcelRepository(
         val entity = record.parcel
 
         // Account-protected Amazon retail orders are refreshed interactively via Amazon.it WebView
-        if (!entity.isDemo &&
-            entity.courierCode == Courier.AMAZON.code &&
+        if (entity.courierCode == Courier.AMAZON.code &&
             amazonOrderIdRegex.matches(entity.trackingNumber)
         ) {
             return RefreshParcelResult(
@@ -135,11 +128,7 @@ class ParcelRepository(
         val result = orchestrator.fetch(
             request = TrackingRequest(
                 trackingNumber = entity.trackingNumber,
-                courier = Courier.fromCode(entity.courierCode),
-                isDemo = entity.isDemo,
-                demoStage = entity.demoStage,
-                advanceDemoStage = advanceDemoStage,
-                anchorEpochMs = entity.createdAtEpochMs
+                courier = Courier.fromCode(entity.courierCode)
             ),
             settings = settings
         )
@@ -207,7 +196,6 @@ class ParcelRepository(
                     lastCheckedEpochMs = now,
                     deliveredAtEpochMs = if (deliveredNow) (entity.deliveredAtEpochMs ?: newestEventMs ?: now) else entity.deliveredAtEpochMs,
                     isArchived = if (shouldAutoArchive) true else entity.isArchived,
-                    demoStage = result.nextDemoStage ?: entity.demoStage,
                     lastError = null,
                     lastNotifiedKey = nextNotifiedKey
                 )
@@ -260,15 +248,12 @@ class ParcelRepository(
         }
     }
 
-    suspend fun refreshAllActiveParcels(
-        advanceDemoStages: Boolean = false
-    ): List<ParcelUpdateNotification> {
+    suspend fun refreshAllActiveParcels(): List<ParcelUpdateNotification> {
         val active = parcelDao.getActiveParcelsSnapshot()
         val updates = mutableListOf<ParcelUpdateNotification>()
         for (item in active) {
             val res = refreshParcel(
                 parcelId = item.parcel.id,
-                advanceDemoStage = advanceDemoStages && item.parcel.isDemo,
                 emitUpdate = true
             )
             res.update?.let { updates += it }
@@ -432,46 +417,6 @@ class ParcelRepository(
     suspend fun deleteParcel(parcelId: Long) {
         parcelDao.deleteParcelById(parcelId)
     }
-
-    /**
-     * Inserts a realistic set of Italian demo parcels covering all priority tiers
-     * ("In consegna", "Pronto al ritiro", "Arriva domani", "In transito", "Consegnato")
-     * so the user can immediately experience sorting, timelines, and notifications.
-     */
-    suspend fun seedDemoParcels(): Int {
-        val samples = listOf(
-            DemoSeed("1Z999AA10123456784", Courier.UPS, "Cuffie Sony WH-1000XM5", "Lasciare al portiere", 2),
-            DemoSeed("641234567890123456789012", Courier.INPOST, "Scarpe running Nike", "Locker Via Torino", 2),
-            DemoSeed("082194750123456", Courier.BRT, "Monitor 27\" 4K Dell", "Ufficio - 2° piano", 1),
-            DemoSeed("MI482910384", Courier.GLS, "Caffè in grani 2kg", "", 1),
-            DemoSeed("3UW8492018492", Courier.POSTE_ITALIANE, "Libri universitari", "Spedizione Crono", 0),
-            DemoSeed("9283746510", Courier.DHL, "Tastiera meccanica", "Già consegnata ieri", 3)
-        )
-
-        var addedCount = 0
-        for (s in samples) {
-            val res = addParcel(
-                rawTrackingNumber = s.code,
-                courier = s.courier,
-                title = s.title,
-                notes = s.notes,
-                isDemo = true,
-                initialDemoStage = s.stage
-            )
-            if (res is AddParcelResult.Success) {
-                addedCount++
-            }
-        }
-        return addedCount
-    }
-
-    private data class DemoSeed(
-        val code: String,
-        val courier: Courier,
-        val title: String,
-        val notes: String,
-        val stage: Int
-    )
 
     companion object {
         fun computeStateFingerprint(

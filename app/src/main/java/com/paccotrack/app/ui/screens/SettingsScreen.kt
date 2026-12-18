@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -42,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.paccotrack.app.BuildConfig
 import com.paccotrack.app.data.settings.UserSettings
 import com.paccotrack.app.data.tracking.AggregatorType
 import com.paccotrack.app.data.tracking.TrackingProviderMode
@@ -51,18 +54,17 @@ import com.paccotrack.app.notifications.NotificationHelper
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
+    isCheckingAppUpdate: Boolean,
     onProviderModeChange: (TrackingProviderMode) -> Unit,
     onAggregatorTypeChange: (AggregatorType) -> Unit,
     onSaveSeventeenTrackKey: (String) -> Unit,
     onSaveShip24Key: (String) -> Unit,
-    onDemoFallbackChange: (Boolean) -> Unit,
     onNotificationsEnabledChange: (Boolean) -> Unit,
     onSyncIntervalChange: (Int) -> Unit,
     onAutoArchiveChange: (Boolean) -> Unit,
     onAutoRefreshOnOpenChange: (Boolean) -> Unit,
     onOpenAmazonImport: () -> Unit,
-    onSeedDemo: () -> Unit,
-    onSimulateDemoAdvance: () -> Unit
+    onCheckAppUpdate: () -> Unit
 ) {
     val context = LocalContext.current
     var seventeenKeyInput by remember(settings.seventeenTrackApiKey) {
@@ -163,7 +165,7 @@ fun SettingsScreen(
             }
 
             // Section 2: Modular Tracking Provider Strategy
-            SettingsCard(title = "Fonte dati corrieri (Architettura modulare)") {
+            SettingsCard(title = "Fonte dati corrieri") {
                 TrackingProviderMode.entries.forEach { mode ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -186,16 +188,6 @@ fun SettingsScreen(
                             )
                         }
                     }
-                }
-
-                if (settings.providerMode == TrackingProviderMode.AUTO) {
-                    HorizontalDivider()
-                    SettingsToggleRow(
-                        title = "Fallback Demo se nessuna API è configurata",
-                        subtitle = "Usa il simulatore locale per i corrieri senza connettore diretto",
-                        checked = settings.demoFallbackEnabled,
-                        onCheckedChange = onDemoFallbackChange
-                    )
                 }
             }
 
@@ -259,28 +251,32 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 5: Demo & Testing tools
-            SettingsCard(title = "Test rapido e Modalità Demo") {
+            // Section 5: In-App Auto-Updates
+            SettingsCard(title = "Aggiornamenti app") {
                 Text(
-                    text = "Carica 6 spedizioni realistiche (UPS, InPost, BRT, GLS, Poste, DHL) e simula l'avanzamento degli stati per testare ordinamento prioritario e notifiche.",
+                    text = "Versione installata: v${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "PaccoTrack controlla automaticamente all'apertura se è disponibile una nuova release su GitHub e ti permette di scaricarla e installarla direttamente dall'app.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                OutlinedButton(
+                    onClick = onCheckAppUpdate,
+                    enabled = !isCheckingAppUpdate,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    OutlinedButton(
-                        onClick = onSeedDemo,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Carica pacchi demo")
-                    }
-                    Button(
-                        onClick = onSimulateDemoAdvance,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Avanza stati demo")
+                    if (isCheckingAppUpdate) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text("Controllo in corso...")
+                    } else {
+                        Text("Controlla aggiornamenti ora")
                     }
                 }
             }

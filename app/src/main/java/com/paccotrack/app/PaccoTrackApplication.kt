@@ -5,12 +5,12 @@ import android.content.Context
 import com.paccotrack.app.data.local.AppDatabase
 import com.paccotrack.app.data.repository.ParcelRepository
 import com.paccotrack.app.data.settings.SettingsRepository
-import com.paccotrack.app.data.tracking.DemoTrackingProvider
 import com.paccotrack.app.data.tracking.DirectCourierProvider
 import com.paccotrack.app.data.tracking.SeventeenTrackProvider
 import com.paccotrack.app.data.tracking.Ship24Provider
 import com.paccotrack.app.data.tracking.TrackingProviderOrchestrator
 import com.paccotrack.app.notifications.NotificationHelper
+import com.paccotrack.app.update.AppUpdateManager
 import com.paccotrack.app.worker.SyncScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +26,7 @@ class AppContainer(context: Context) {
 
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
@@ -41,19 +41,22 @@ class AppContainer(context: Context) {
     )
 
     private val directCourierProvider = DirectCourierProvider(httpClient = httpClient)
-    private val demoTrackingProvider = DemoTrackingProvider()
 
     val orchestrator = TrackingProviderOrchestrator(
         seventeenTrackProvider = seventeenTrackProvider,
         ship24Provider = ship24Provider,
-        directCourierProvider = directCourierProvider,
-        demoTrackingProvider = demoTrackingProvider
+        directCourierProvider = directCourierProvider
     )
 
     val parcelRepository = ParcelRepository(
         parcelDao = database.parcelDao(),
         settingsRepository = settingsRepository,
         orchestrator = orchestrator
+    )
+
+    val appUpdateManager = AppUpdateManager(
+        context = context.applicationContext,
+        httpClient = httpClient
     )
 }
 

@@ -90,7 +90,7 @@ import com.paccotrack.app.ui.util.DateFormatters
 fun ParcelDetailScreen(
     parcel: Parcel?,
     onBack: () -> Unit,
-    onRefresh: (advanceDemo: Boolean) -> Unit,
+    onRefresh: () -> Unit,
     onOpenAmazonSync: (url: String) -> Unit,
     onToggleMute: (Boolean) -> Unit,
     onToggleArchive: (Boolean) -> Unit,
@@ -120,7 +120,7 @@ fun ParcelDetailScreen(
                 },
                 actions = {
                     if (parcel != null) {
-                        IconButton(onClick = { onRefresh(false) }) {
+                        IconButton(onClick = onRefresh) {
                             Icon(Icons.Default.Refresh, contentDescription = "Aggiorna ora")
                         }
                         IconButton(onClick = { showEditDialog = true }) {
@@ -342,20 +342,6 @@ fun ParcelDetailScreen(
                                 CourierBadge(courier = Courier.AMAZON, width = 26.dp, height = 18.dp)
                             },
                             label = { Text("Aggiorna da Amazon.it") }
-                        )
-                    }
-
-                    if (parcel.isDemo && parcel.status != ShipmentStatus.DELIVERED) {
-                        AssistChip(
-                            onClick = { onRefresh(true) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.FastForward,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            label = { Text("Simula prossimo stato") }
                         )
                     }
                 }

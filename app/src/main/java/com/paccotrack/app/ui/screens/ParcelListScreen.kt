@@ -67,13 +67,10 @@ fun ActiveParcelsScreen(
     onStatusFilterToggle: (ShipmentStatus?) -> Unit,
     onClearFilters: () -> Unit,
     onRefreshAll: () -> Unit,
-    onSimulateDemoStep: () -> Unit,
-    onSeedDemo: () -> Unit,
     onImportAmazon: () -> Unit,
     onAddClick: () -> Unit,
     onParcelClick: (Long) -> Unit
 ) {
-    val hasDemoParcels = remember(parcels) { parcels.any { it.isDemo } }
     val availableCouriers = remember(parcels) { parcels.map { it.courier }.distinct() }
 
     // Partition already-sorted list into clear priority sections
@@ -130,14 +127,6 @@ fun ActiveParcelsScreen(
                             height = 24.dp
                         )
                     }
-                    if (hasDemoParcels) {
-                        IconButton(onClick = onSimulateDemoStep) {
-                            Icon(
-                                imageVector = Icons.Default.FastForward,
-                                contentDescription = "Simula aggiornamento demo"
-                            )
-                        }
-                    }
                     IconButton(onClick = onRefreshAll, enabled = !isRefreshing) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
@@ -165,8 +154,7 @@ fun ActiveParcelsScreen(
             if (allActiveCount == 0) {
                 EmptyActiveState(
                     onAddClick = onAddClick,
-                    onImportAmazon = onImportAmazon,
-                    onSeedDemo = onSeedDemo
+                    onImportAmazon = onImportAmazon
                 )
             } else {
                 LazyColumn(
@@ -425,8 +413,7 @@ private fun SearchAndFilterHeader(
 @Composable
 private fun EmptyActiveState(
     onAddClick: () -> Unit,
-    onImportAmazon: () -> Unit,
-    onSeedDemo: () -> Unit
+    onImportAmazon: () -> Unit
 ) {
     Box(
         modifier = Modifier
@@ -476,14 +463,6 @@ private fun EmptyActiveState(
                 )
                 Spacer(modifier = Modifier.size(8.dp))
                 Text("Importa ordini da Amazon.it")
-            }
-            OutlinedButton(
-                onClick = onSeedDemo,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Default.Inventory2, contentDescription = null)
-                Spacer(modifier = Modifier.size(8.dp))
-                Text("Carica spedizioni di esempio (Demo)")
             }
         }
     }

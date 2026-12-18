@@ -9,20 +9,31 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +44,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -46,6 +59,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.paccotrack.app.data.amazon.AmazonOrderParser
 import com.paccotrack.app.notifications.NotificationHelper
+import com.paccotrack.app.ui.AppUpdateUiState
 import com.paccotrack.app.ui.MainViewModel
 import com.paccotrack.app.ui.screens.ActiveParcelsScreen
 import com.paccotrack.app.ui.screens.AddParcelScreen
@@ -124,6 +138,7 @@ private fun PaccoTrackRoot(
     val archiveFilter by viewModel.archiveFilter.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val settings by viewModel.settings.collectAsState()
+    val updateState by viewModel.updateState.collectAsState()
 
     var pendingScannedCode by remember { mutableStateOf<String?>(null) }
     var amazonTargetUrl by remember { mutableStateOf(AmazonOrderParser.ORDERS_URL) }
@@ -133,7 +148,6 @@ private fun PaccoTrackRoot(
         navController.navigate(Routes.AMAZON_IMPORT)
     }
 
-    // Request notification permission politely on Android 13+
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
@@ -143,6 +157,8 @@ private fun PaccoTrackRoot(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) {
                 viewModel.refreshOnAppOpen()
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.resumePendingInstallIfPermitted()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -155,6 +171,7 @@ private fun PaccoTrackRoot(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        viewModel.checkForAppUpdate(manual = false)
     }
 
     LaunchedEffect(Unit) {
@@ -252,9 +269,7 @@ private fun PaccoTrackRoot(
                     onCourierFilterToggle = viewModel::updateActiveCourierFilter,
                     onStatusFilterToggle = viewModel::updateActiveStatusFilter,
                     onClearFilters = viewModel::clearActiveFilters,
-                    onRefreshAll = { viewModel.refreshAllActive(advanceDemo = false) },
-                    onSimulateDemoStep = { viewModel.refreshAllActive(advanceDemo = true) },
-                    onSeedDemo = viewModel::seedDemoParcels,
+                    onRefreshAll = viewModel::refreshAllActive,
                     onImportAmazon = { openAmazonImporter() },
                     onAddClick = { navController.navigate(Routes.ADD) },
                     onParcelClick = { id -> navController.navigate(Routes.detail(id)) }
@@ -275,18 +290,17 @@ private fun PaccoTrackRoot(
             composable(Routes.SETTINGS) {
                 SettingsScreen(
                     settings = settings,
+                    isCheckingAppUpdate = updateState.isChecking,
                     onProviderModeChange = viewModel::setProviderMode,
                     onAggregatorTypeChange = viewModel::setAggregatorType,
                     onSaveSeventeenTrackKey = viewModel::setSeventeenTrackApiKey,
                     onSaveShip24Key = viewModel::setShip24ApiKey,
-                    onDemoFallbackChange = viewModel::setDemoFallbackEnabled,
                     onNotificationsEnabledChange = viewModel::setNotificationsEnabled,
                     onSyncIntervalChange = viewModel::setSyncIntervalMinutes,
                     onAutoArchiveChange = viewModel::setAutoArchiveDelivered,
                     onAutoRefreshOnOpenChange = viewModel::setAutoRefreshOnOpen,
                     onOpenAmazonImport = { openAmazonImporter() },
-                    onSeedDemo = viewModel::seedDemoParcels,
-                    onSimulateDemoAdvance = { viewModel.refreshAllActive(advanceDemo = true) }
+                    onCheckAppUpdate = { viewModel.checkForAppUpdate(manual = true) }
                 )
             }
 
@@ -352,7 +366,7 @@ private fun PaccoTrackRoot(
                 ParcelDetailScreen(
                     parcel = parcel,
                     onBack = { navController.popBackStack() },
-                    onRefresh = { advanceDemo -> viewModel.refreshSingleParcel(parcelId, advanceDemo) },
+                    onRefresh = { viewModel.refreshSingleParcel(parcelId) },
                     onOpenAmazonSync = { url -> openAmazonImporter(url) },
                     onToggleMute = { muted -> viewModel.setNotificationsMuted(parcelId, muted) },
                     onToggleArchive = { archived -> viewModel.setArchived(parcelId, archived) },
@@ -371,4 +385,106 @@ private fun PaccoTrackRoot(
             }
         }
     }
+
+    if (updateState.availableUpdate != null) {
+        AppUpdateDialog(
+            state = updateState,
+            onDownloadAndInstall = viewModel::startUpdateDownloadAndInstall,
+            onDismiss = viewModel::dismissUpdateDialog
+        )
+    }
+}
+
+@Composable
+private fun AppUpdateDialog(
+    state: AppUpdateUiState,
+    onDownloadAndInstall: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val info = state.availableUpdate ?: return
+    val sizeMb = if (info.apkSizeBytes > 0L) {
+        " (${"%.1f".format(info.apkSizeBytes / (1024f * 1024f))} MB)"
+    } else {
+        ""
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.SystemUpdate, contentDescription = null) },
+        title = {
+            Text(
+                text = "Nuova versione v${info.versionName}",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "È disponibile l'aggiornamento ${info.tagName}$sizeMb (attuale: v${BuildConfig.VERSION_NAME}).",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+
+                if (info.releaseNotes.isNotBlank()) {
+                    Text(
+                        text = info.releaseNotes.take(400),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (state.isDownloading) {
+                    val pct = (state.downloadProgress * 100).toInt()
+                    Text(
+                        text = "Download in corso... $pct%",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    LinearProgressIndicator(
+                        progress = { state.downloadProgress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (state.needsInstallPermission) {
+                    Text(
+                        text = "Consenti 'Installa app sconosciute' per PaccoTrack nelle impostazioni Android appena aperte, poi torna all'app per completare l'installazione.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                if (!state.errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = state.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDownloadAndInstall,
+                enabled = !state.isDownloading
+            ) {
+                Text(
+                    when {
+                        state.isDownloading -> "Download..."
+                        state.downloadedApkFile != null -> "Installa ora"
+                        else -> "Scarica e installa"
+                    }
+                )
+            }
+        },
+        dismissButton = {
+            if (!state.isDownloading) {
+                TextButton(onClick = onDismiss) {
+                    Text("Più tardi")
+                }
+            }
+        }
+    )
 }

@@ -12,10 +12,10 @@ App Android nativa sviluppata in **Kotlin + Jetpack Compose (Material 3)** per m
 - **Archivio separato**: tab dedicato per i pacchi consegnati/archiviati, con archiviazione automatica configurabile alla consegna.
 - **Ricerca, filtri, ETA manuale e note personalizzate**: filtra per stato o corriere, imposta una data di consegna stimata o un link tracking personalizzato e assegna nome/note a ogni spedizione.
 - **Aggiornamento automatico all'apertura e in background (`WorkManager`)**: aggiorna automaticamente tutti i pacchi attivi ogni volta che apri l'app (con cooldown anti-spreco di 2 minuti, disattivabile da *Impostazioni*) e li controlla periodicamente in background (15 min – 12 ore o spento), inviando notifiche Android con canali dedicati (*In consegna / Pronto al ritiro / Consegnato*), deep-link diretto al dettaglio del pacco e silenziamento per singolo pacco.
+- **Aggiornamenti automatici dell'app in-app (`AppUpdateManager`)**: controlla automaticamente all'apertura le nuove release su GitHub, scarica l'APK con barra di avanzamento e avvia l'installazione guidata.
 - **Architettura modulare dei provider di tracking**:
   - **API Aggregatore**: connettori pronti per **17TRACK API v2.2** e **Ship24 API v1** (configurabili da *Impostazioni*).
   - **Connettori Diretti**: adattatori modulari per endpoint pubblici (Poste Italiane, InPost, GLS Italy, Amazon Shipping Italia) + link rapido al tracking ufficiale del corriere.
-  - **Modalità Demo integrata**: simulatore realistico con avanzamento manuale degli stati per testare subito ordinamento, cronologia e notifiche senza bisogno di API key.
 
 ## Requisiti e Build
 

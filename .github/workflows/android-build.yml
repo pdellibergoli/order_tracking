@@ -64,9 +64,10 @@ jobs:
           - **Ordinamento prioritario intelligente**: mette in cima i pacchi *In consegna*, *Pronti per il ritiro*, *Eccezioni* e poi i prossimi arrivi per ETA più vicina.
           - **Suggerimento automatico corrieri**: Poste Italiane/SDA, BRT, GLS, DHL, UPS, FedEx, InPost, Amazon Logistics, TNT, DPD, Cainiao/AliExpress e UPU.
           - **Scanner codice a barre / QR** (CameraX + ML Kit) e **incolla intelligente dagli appunti**.
-          - **Aggiornamento automatico all'apertura dell'app** + controllo periodico in background con **WorkManager** e notifiche Android.
+          - **Aggiornamento automatico dell'app in-app**: controlla automaticamente le nuove release su GitHub e scarica/installa l'APK direttamente dall'app.
+          - **Aggiornamento automatico tracking all'apertura e in background** con **WorkManager** e notifiche Android deduplicate.
           - **Archivio separato** con auto-archiviazione configurabile alla consegna.
-          - **Provider modulari**: 17TRACK API v2.2, Ship24 API v1, connettori diretti e Modalità Demo integrata.
+          - **Provider modulari**: 17TRACK API v2.2, Ship24 API v1 e connettori diretti (Poste Italiane, InPost, GLS, Amazon Shipping IT).
 
           ### Installazione su Android
           Scarica \`${APK_FILE}\` direttamente dal telefono e aprilo per installarlo (consenti l'installazione da origini sconosciute se richiesto)."

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.paccotrack.app.AppContainer
+import com.paccotrack.app.data.amazon.ImportedAmazonOrder
 import com.paccotrack.app.data.repository.AddParcelResult
 import com.paccotrack.app.data.settings.UserSettings
 import com.paccotrack.app.data.tracking.AggregatorType
@@ -13,6 +14,8 @@ import com.paccotrack.app.domain.model.Courier
 import com.paccotrack.app.domain.model.Parcel
 import com.paccotrack.app.domain.model.ShipmentStatus
 import com.paccotrack.app.notifications.NotificationHelper
+import com.paccotrack.app.update.AppUpdateInfo
+import com.paccotrack.app.update.UpdateCheckResult
 import com.paccotrack.app.worker.SyncScheduler
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,11 +26,22 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 
 data class ParcelFilterState(
     val query: String = "",
     val selectedCourier: Courier? = null,
     val selectedStatus: ShipmentStatus? = null
+)
+
+data class AppUpdateUiState(
+    val isChecking: Boolean = false,
+    val availableUpdate: AppUpdateInfo? = null,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val downloadedApkFile: File? = null,
+    val needsInstallPermission: Boolean = false,
+    val errorMessage: String? = null
 )
 
 class MainViewModel(
@@ -37,6 +51,7 @@ class MainViewModel(
 
     private val parcelRepository = container.parcelRepository
     private val settingsRepository = container.settingsRepository
+    private val appUpdateManager = container.appUpdateManager
 
     private val _activeFilter = MutableStateFlow(ParcelFilterState())
     val activeFilter: StateFlow<ParcelFilterState> = _activeFilter.asStateFlow()
@@ -47,8 +62,14 @@ class MainViewModel(
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
+    private val _updateState = MutableStateFlow(AppUpdateUiState())
+    val updateState: StateFlow<AppUpdateUiState> = _updateState.asStateFlow()
+
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarMessages = _snackbarMessages.asSharedFlow()
+
+    private var hasCheckedUpdateOnLaunch = false
+    private var lastAutoRefreshMs: Long = 0L
 
     val settings: StateFlow<UserSettings> = settingsRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserSettings())
@@ -76,6 +97,114 @@ class MainViewModel(
     fun observeParcel(parcelId: Long): StateFlow<Parcel?> =
         parcelRepository.observeParcel(parcelId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    // --- In-App Auto-Updater (GitHub Releases) ---
+
+    fun checkForAppUpdate(manual: Boolean = false) {
+        if (!manual && hasCheckedUpdateOnLaunch) return
+        if (_updateState.value.isChecking || _updateState.value.isDownloading) return
+
+        if (!manual) hasCheckedUpdateOnLaunch = true
+        viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(isChecking = true, errorMessage = null)
+            when (val res = appUpdateManager.checkForUpdate()) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _updateState.value = AppUpdateUiState(
+                        isChecking = false,
+                        availableUpdate = res.info
+                    )
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _updateState.value = _updateState.value.copy(isChecking = false)
+                    if (manual) {
+                        _snackbarMessages.tryEmit("L'app è già aggiornata (v${res.currentVersion}).")
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _updateState.value = _updateState.value.copy(isChecking = false)
+                    if (manual) {
+                        _snackbarMessages.tryEmit(res.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun startUpdateDownloadAndInstall() {
+        val info = _updateState.value.availableUpdate ?: return
+        if (_updateState.value.isDownloading) return
+
+        // If already downloaded in this session, trigger installer directly
+        val existingFile = _updateState.value.downloadedApkFile
+        if (existingFile != null && existingFile.exists()) {
+            triggerApkInstaller(existingFile)
+            return
+        }
+
+        viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(
+                isDownloading = true,
+                downloadProgress = 0f,
+                errorMessage = null,
+                needsInstallPermission = false
+            )
+            val result = appUpdateManager.downloadApk(info) { progress ->
+                _updateState.value = _updateState.value.copy(downloadProgress = progress)
+            }
+            result.fold(
+                onSuccess = { apkFile ->
+                    _updateState.value = _updateState.value.copy(
+                        isDownloading = false,
+                        downloadProgress = 1f,
+                        downloadedApkFile = apkFile
+                    )
+                    triggerApkInstaller(apkFile)
+                },
+                onFailure = { err ->
+                    _updateState.value = _updateState.value.copy(
+                        isDownloading = false,
+                        errorMessage = err.localizedMessage ?: "Download fallito."
+                    )
+                }
+            )
+        }
+    }
+
+    fun resumePendingInstallIfPermitted() {
+        val state = _updateState.value
+        val file = state.downloadedApkFile ?: return
+        if (state.needsInstallPermission && file.exists() && appUpdateManager.canInstallPackages()) {
+            _updateState.value = state.copy(needsInstallPermission = false)
+            triggerApkInstaller(file)
+        }
+    }
+
+    private fun triggerApkInstaller(apkFile: File) {
+        if (!appUpdateManager.canInstallPackages()) {
+            _updateState.value = _updateState.value.copy(needsInstallPermission = true)
+            runCatching {
+                appContext.startActivity(appUpdateManager.buildInstallPermissionIntent())
+            }.onFailure {
+                _snackbarMessages.tryEmit("Abilita 'Installa app sconosciute' per PaccoTrack nelle impostazioni Android.")
+            }
+            return
+        }
+
+        runCatching {
+            appContext.startActivity(appUpdateManager.buildInstallApkIntent(apkFile))
+        }.onFailure { err ->
+            _updateState.value = _updateState.value.copy(
+                errorMessage = "Impossibile avviare l'installazione: ${err.localizedMessage ?: "errore"}"
+            )
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_updateState.value.isDownloading) return
+        _updateState.value = AppUpdateUiState()
+    }
+
+    // --- Filters ---
 
     fun updateActiveQuery(query: String) {
         _activeFilter.value = _activeFilter.value.copy(query = query)
@@ -106,6 +235,8 @@ class MainViewModel(
             selectedCourier = if (_archiveFilter.value.selectedCourier == courier) null else courier
         )
     }
+
+    // --- Parcel Operations ---
 
     fun addParcel(
         trackingNumber: String,
@@ -143,7 +274,7 @@ class MainViewModel(
     }
 
     fun importAmazonOrders(
-        orders: List<com.paccotrack.app.data.amazon.ImportedAmazonOrder>,
+        orders: List<ImportedAmazonOrder>,
         onCompleted: () -> Unit
     ) {
         viewModelScope.launch {
@@ -163,8 +294,6 @@ class MainViewModel(
         }
     }
 
-    private var lastAutoRefreshMs: Long = 0L
-
     fun refreshOnAppOpen(minIntervalMs: Long = 120_000L) {
         if (_isRefreshing.value) return
         val now = System.currentTimeMillis()
@@ -177,7 +306,7 @@ class MainViewModel(
             lastAutoRefreshMs = System.currentTimeMillis()
             _isRefreshing.value = true
             try {
-                val updates = parcelRepository.refreshAllActiveParcels(advanceDemoStages = false)
+                val updates = parcelRepository.refreshAllActiveParcels()
                 if (updates.isNotEmpty()) {
                     if (currentSettings.notificationsEnabled) {
                         NotificationHelper.notifyParcelUpdates(appContext, updates)
@@ -190,20 +319,20 @@ class MainViewModel(
         }
     }
 
-    fun refreshAllActive(advanceDemo: Boolean = false) {
+    fun refreshAllActive() {
         if (_isRefreshing.value) return
         viewModelScope.launch {
             lastAutoRefreshMs = System.currentTimeMillis()
             _isRefreshing.value = true
             try {
-                val updates = parcelRepository.refreshAllActiveParcels(advanceDemoStages = advanceDemo)
+                val updates = parcelRepository.refreshAllActiveParcels()
                 if (updates.isNotEmpty() && settings.value.notificationsEnabled) {
                     NotificationHelper.notifyParcelUpdates(appContext, updates)
                 }
-                val msg = when {
-                    updates.isNotEmpty() -> "${updates.size} spedizioni aggiornate!"
-                    advanceDemo -> "Nessuna spedizione demo avanzabile."
-                    else -> "Tutte le spedizioni sono aggiornate."
+                val msg = if (updates.isNotEmpty()) {
+                    "${updates.size} spedizioni aggiornate!"
+                } else {
+                    "Tutte le spedizioni sono aggiornate."
                 }
                 _snackbarMessages.tryEmit(msg)
             } finally {
@@ -212,9 +341,9 @@ class MainViewModel(
         }
     }
 
-    fun refreshSingleParcel(parcelId: Long, advanceDemo: Boolean = false) {
+    fun refreshSingleParcel(parcelId: Long) {
         viewModelScope.launch {
-            val res = parcelRepository.refreshParcel(parcelId, advanceDemoStage = advanceDemo)
+            val res = parcelRepository.refreshParcel(parcelId)
             if (res.update != null && settings.value.notificationsEnabled) {
                 NotificationHelper.notifyParcelUpdates(appContext, listOf(res.update))
                 _snackbarMessages.tryEmit("Nuovo stato: ${res.update.newStatus.labelIt}")
@@ -273,18 +402,8 @@ class MainViewModel(
         }
     }
 
-    fun seedDemoParcels() {
-        viewModelScope.launch {
-            val count = parcelRepository.seedDemoParcels()
-            if (count > 0) {
-                _snackbarMessages.tryEmit("Aggiunte $count spedizioni di esempio!")
-            } else {
-                _snackbarMessages.tryEmit("Le spedizioni di esempio sono già presenti.")
-            }
-        }
-    }
+    // --- Settings updates ---
 
-    // Settings updates
     fun setProviderMode(mode: TrackingProviderMode) {
         viewModelScope.launch { settingsRepository.setProviderMode(mode) }
     }
@@ -305,10 +424,6 @@ class MainViewModel(
             settingsRepository.setShip24ApiKey(key)
             _snackbarMessages.tryEmit("API key Ship24 salvata.")
         }
-    }
-
-    fun setDemoFallbackEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.setDemoFallbackEnabled(enabled) }
     }
 
     fun setNotificationsEnabled(enabled: Boolean) {
