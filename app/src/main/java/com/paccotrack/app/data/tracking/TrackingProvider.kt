@@ -49,7 +49,8 @@ sealed class TrackingFetchResult {
 
 data class TrackingRequest(
     val trackingNumber: String,
-    val courier: Courier
+    val courier: Courier,
+    val customTrackingUrl: String? = null
 )
 
 interface TrackingProvider {

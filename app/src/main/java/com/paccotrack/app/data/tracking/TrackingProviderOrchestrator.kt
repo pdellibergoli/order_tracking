@@ -17,6 +17,11 @@ class TrackingProviderOrchestrator(
 ) {
 
     suspend fun fetch(request: TrackingRequest, settings: UserSettings): TrackingFetchResult {
+        // Public DHL Supply Chain MySC portal URLs work directly without any API key
+        if (DirectCourierProvider.isDhlSupplyChainUrl(request.customTrackingUrl)) {
+            return directCourierProvider.fetchTracking(request)
+        }
+
         val aggregator = when (settings.aggregatorType) {
             AggregatorType.SEVENTEEN_TRACK -> seventeenTrackProvider
             AggregatorType.SHIP24 -> ship24Provider

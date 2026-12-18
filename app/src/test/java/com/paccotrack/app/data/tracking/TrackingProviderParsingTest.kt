@@ -222,4 +222,57 @@ class TrackingProviderParsingTest {
         assertEquals(2, result.events.size)
         assertEquals("In consegna con corriere DHL Express", result.statusDetail)
     }
+
+    @Test
+    fun parsesDhlSupplyChainMyScUrlAndPayload() {
+        val url = "https://mysctrackandtrace.dhl.com/order/public/detail?id=AIDA/DO75_SAMSUNG-SEI_7378796404&indexType=CURRENT&country=IT"
+        assertTrue(DirectCourierProvider.isDhlSupplyChainUrl(url))
+        assertEquals("7378796404", DirectCourierProvider.extractTrackingNumberFromDhlSupplyChainUrl(url))
+
+        val direct = DirectCourierProvider(client)
+        val payload = """
+            {
+              "selectedOrder": {
+                "orderId": "AIDA/DO75_SAMSUNG-SEI_7378796404",
+                "transpEstimatedTimeOfArrival": "2026-12-17T00:00:00.000Z",
+                "transpUnits": [
+                  {
+                    "status": "Processing",
+                    "estimatedDeliveryDateTime": "2026-12-17T00:00:00.000Z",
+                    "statuses": [
+                      {
+                        "status_name": "Created",
+                        "status_datetime": "2026-12-16T08:56:00.000Z",
+                        "event_name": "Created",
+                        "event_alt_description": "Ordine ricevuto",
+                        "event_address": { "region": "MI" }
+                      },
+                      {
+                        "status_name": "Processing",
+                        "status_datetime": "2026-12-17T16:42:02.000Z",
+                        "event_name": "Processing",
+                        "event_alt_description": "Evadibile",
+                        "event_address": {}
+                      },
+                      {
+                        "status_name": "Delivered",
+                        "status_datetime": null,
+                        "event_name": null,
+                        "event_alt_description": null
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val result = direct.parseDhlSupplyChainResponse(payload) as TrackingFetchResult.Success
+        assertEquals(Courier.DHL, result.detectedCourier)
+        assertEquals(ShipmentStatus.INFO_RECEIVED, result.status)
+        assertEquals("Evadibile", result.statusDetail)
+        assertEquals("MI", result.lastLocation)
+        assertEquals(2, result.events.size)
+        assertNotNull(result.estimatedDeliveryEpochMs)
+    }
 }

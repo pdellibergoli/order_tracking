@@ -57,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.paccotrack.app.data.tracking.DirectCourierProvider
 import com.paccotrack.app.domain.detection.CourierDetector
 import com.paccotrack.app.domain.model.Courier
 import com.paccotrack.app.ui.components.CourierBadge
@@ -91,18 +92,46 @@ fun AddParcelScreen(
     var userManuallyPickedCourier by rememberSaveable { mutableStateOf(false) }
     var courierMenuExpanded by remember { mutableStateOf(false) }
 
-    // Detect tracking candidate in clipboard when opening the screen
-    val clipboardCandidate = remember {
-        CourierDetector.extractTrackingCandidateFromText(clipboardManager.getText()?.text)
+    fun applySmartInput(raw: String) {
+        val trimmed = raw.trim()
+        if (DirectCourierProvider.isDhlSupplyChainUrl(trimmed)) {
+            val extracted = DirectCourierProvider.extractTrackingNumberFromDhlSupplyChainUrl(trimmed)
+            customUrl = trimmed
+            if (!extracted.isNullOrBlank()) {
+                trackingNumber = extracted
+            }
+            selectedCourierCode = Courier.DHL.code
+            userManuallyPickedCourier = true
+        } else {
+            trackingNumber = raw
+            userManuallyPickedCourier = false
+        }
+    }
+
+    // Detect tracking candidate or DHL Supply Chain URL in clipboard when opening the screen
+    val rawClipboardText = remember { clipboardManager.getText()?.text?.trim().orEmpty() }
+    val clipboardIsMyScUrl = remember(rawClipboardText) {
+        DirectCourierProvider.isDhlSupplyChainUrl(rawClipboardText)
+    }
+    val clipboardCandidate = remember(rawClipboardText) {
+        if (clipboardIsMyScUrl) {
+            DirectCourierProvider.extractTrackingNumberFromDhlSupplyChainUrl(rawClipboardText)
+        } else {
+            CourierDetector.extractTrackingCandidateFromText(rawClipboardText)
+        }
     }
 
     // Consume barcode result when returning from CameraX scanner
     LaunchedEffect(scannedCode) {
         if (!scannedCode.isNullOrBlank()) {
-            val extracted = CourierDetector.extractTrackingCandidateFromText(scannedCode)
-                ?: CourierDetector.normalize(scannedCode)
-            trackingNumber = extracted
-            userManuallyPickedCourier = false
+            if (DirectCourierProvider.isDhlSupplyChainUrl(scannedCode)) {
+                applySmartInput(scannedCode)
+            } else {
+                val extracted = CourierDetector.extractTrackingCandidateFromText(scannedCode)
+                    ?: CourierDetector.normalize(scannedCode)
+                trackingNumber = extracted
+                userManuallyPickedCourier = false
+            }
             onConsumeScannedCode()
         }
     }
@@ -175,7 +204,7 @@ fun AddParcelScreen(
 
             // Smart clipboard suggestion banner
             if (!clipboardCandidate.isNullOrBlank() &&
-                CourierDetector.normalize(trackingNumber) != clipboardCandidate
+                CourierDetector.normalize(trackingNumber) != CourierDetector.normalize(clipboardCandidate)
             ) {
                 val clipSuggestions = remember(clipboardCandidate) {
                     CourierDetector.suggest(clipboardCandidate, maxSuggestions = 1)
@@ -196,7 +225,11 @@ fun AddParcelScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Codice rilevato negli appunti",
+                                text = if (clipboardIsMyScUrl) {
+                                    "Link DHL Supply Chain rilevato negli appunti"
+                                } else {
+                                    "Codice rilevato negli appunti"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -204,8 +237,12 @@ fun AddParcelScreen(
                             Text(
                                 text = buildString {
                                     append(clipboardCandidate)
-                                    clipSuggestions.firstOrNull()?.let {
-                                        append(" (${it.courier.shortCode})")
+                                    if (clipboardIsMyScUrl) {
+                                        append(" (DHL Supply Chain)")
+                                    } else {
+                                        clipSuggestions.firstOrNull()?.let {
+                                            append(" (${it.courier.shortCode})")
+                                        }
                                     }
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -214,11 +251,15 @@ fun AddParcelScreen(
                         }
                         TextButton(
                             onClick = {
-                                trackingNumber = clipboardCandidate
-                                userManuallyPickedCourier = false
+                                if (clipboardIsMyScUrl) {
+                                    applySmartInput(rawClipboardText)
+                                } else {
+                                    trackingNumber = clipboardCandidate
+                                    userManuallyPickedCourier = false
+                                }
                             }
                         ) {
-                            Text("Usa codice", fontWeight = FontWeight.Bold)
+                            Text("Usa", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -228,13 +269,10 @@ fun AddParcelScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = trackingNumber,
-                    onValueChange = {
-                        trackingNumber = it
-                        userManuallyPickedCourier = false
-                    },
+                    onValueChange = { applySmartInput(it) },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Codice di tracciamento *") },
-                    placeholder = { Text("es. 1Z999AA10123456784, MI482910384...") },
+                    label = { Text("Codice di tracciamento o link DHL *") },
+                    placeholder = { Text("es. 1Z999AA10123456784, o link mysctrackandtrace.dhl.com...") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp)
                 )
@@ -245,12 +283,16 @@ fun AddParcelScreen(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            val clipText = clipboardManager.getText()?.text
-                            val extracted = CourierDetector.extractTrackingCandidateFromText(clipText)
-                                ?: clipText?.trim().orEmpty()
-                            if (extracted.isNotBlank()) {
-                                trackingNumber = extracted
-                                userManuallyPickedCourier = false
+                            val clipText = clipboardManager.getText()?.text?.trim().orEmpty()
+                            if (DirectCourierProvider.isDhlSupplyChainUrl(clipText)) {
+                                applySmartInput(clipText)
+                            } else {
+                                val extracted = CourierDetector.extractTrackingCandidateFromText(clipText)
+                                    ?: clipText
+                                if (extracted.isNotBlank()) {
+                                    trackingNumber = extracted
+                                    userManuallyPickedCourier = false
+                                }
                             }
                         },
                         modifier = Modifier.weight(1f)

@@ -37,6 +37,10 @@ class DirectCourierProvider(
 
     override suspend fun fetchTracking(request: TrackingRequest): TrackingFetchResult =
         withContext(Dispatchers.IO) {
+            if (isDhlSupplyChainUrl(request.customTrackingUrl)) {
+                return@withContext fetchDhlSupplyChain(request.customTrackingUrl!!)
+            }
+
             when (request.courier) {
                 Courier.POSTE_ITALIANE -> fetchPosteItaliane(request.trackingNumber)
                 Courier.INPOST -> fetchInPost(request.trackingNumber)
@@ -418,6 +422,170 @@ class DirectCourierProvider(
             key.contains("delay") -> "Spedizione in ritardo"
             else -> eventCode.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }
                 .ifBlank { "Aggiornamento spedizione Amazon" }
+        }
+    }
+
+    private fun fetchDhlSupplyChain(publicUrl: String): TrackingFetchResult {
+        val params = parseQueryParams(publicUrl)
+        val orderId = params["id"] ?: params["order_id"]
+            ?: return TrackingFetchResult.Failure("Link DHL Supply Chain non valido (parametro 'id' mancante).")
+        val indexType = params["indexType"] ?: params["index_type"] ?: "CURRENT"
+        val country = params["country"] ?: "IT"
+        val zipCode = params["zipCode"] ?: ""
+
+        return try {
+            val encodedId = java.net.URLEncoder.encode(orderId, "UTF-8")
+            val encodedIndex = java.net.URLEncoder.encode(indexType, "UTF-8")
+            val encodedCountry = java.net.URLEncoder.encode(country, "UTF-8")
+            val encodedZip = java.net.URLEncoder.encode(zipCode, "UTF-8")
+
+            val apiUrl = "https://mysctrackandtrace.dhl.com/cv/orders/public" +
+                "?order_id=$encodedId&index_type=$encodedIndex&country=$encodedCountry&zipCode=$encodedZip"
+
+            val req = Request.Builder()
+                .url(apiUrl)
+                .addHeader("User-Agent", userAgent)
+                .addHeader("Accept", "application/json")
+                .addHeader("Referer", publicUrl)
+                .get()
+                .build()
+
+            httpClient.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return TrackingFetchResult.Failure("DHL Supply Chain ha risposto HTTP ${response.code}.")
+                }
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) {
+                    return TrackingFetchResult.Failure("Risposta vuota da DHL Supply Chain. Riprova tra poco.")
+                }
+                parseDhlSupplyChainResponse(body)
+            }
+        } catch (e: Exception) {
+            TrackingFetchResult.Failure(
+                "Errore DHL Supply Chain: ${e.localizedMessage ?: "connessione fallita"}"
+            )
+        }
+    }
+
+    internal fun parseDhlSupplyChainResponse(body: String): TrackingFetchResult {
+        val root = json.parseToJsonElement(body).jsonObject
+        val selectedOrder = root["selectedOrder"]?.jsonObject
+            ?: return TrackingFetchResult.Failure("Ordine non trovato su DHL Supply Chain.")
+
+        val units = selectedOrder["transpUnits"]?.jsonArray ?: JsonArray(emptyList())
+        val firstUnit = units.firstOrNull()?.jsonObject
+
+        val etaRaw = firstUnit?.get("estimatedDeliveryDateTime")?.jsonPrimitive?.contentOrNull
+            ?: selectedOrder["transpEstimatedTimeOfArrival"]?.jsonPrimitive?.contentOrNull
+        val etaMs = TrackingDateParser.parseToEpochMs(etaRaw)
+
+        val statuses = firstUnit?.get("statuses")?.jsonArray ?: JsonArray(emptyList())
+        val events = mutableListOf<RawTrackingEvent>()
+
+        for (elem in statuses) {
+            val stObj = elem.jsonObject
+            // Only completed/recorded steps have a status_datetime; planned future milestones have null
+            val dtRaw = stObj["status_datetime"]?.jsonPrimitive?.contentOrNull ?: continue
+            val tsMs = TrackingDateParser.parseToEpochMs(dtRaw) ?: continue
+
+            val statusName = stObj["status_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val eventName = stObj["event_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val altDesc = stObj["event_alt_description"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+
+            val description = altDesc ?: mapDhlSupplyChainDescription(statusName.ifBlank { eventName })
+
+            val addrObj = stObj["event_address"]?.jsonObject
+            val location = listOfNotNull(
+                addrObj?.get("city")?.jsonPrimitive?.contentOrNull,
+                addrObj?.get("region")?.jsonPrimitive?.contentOrNull,
+                addrObj?.get("country")?.jsonPrimitive?.contentOrNull
+            ).filter { it.isNotBlank() }.joinToString(", ").ifBlank { null }
+
+            events += RawTrackingEvent(
+                timestampEpochMs = tsMs,
+                description = description,
+                location = location,
+                status = mapDhlSupplyChainStatus(statusName.ifBlank { eventName }, description)
+            )
+        }
+
+        val sortedEvents = events.sortedByDescending { it.timestampEpochMs }
+        val unitStatus = firstUnit?.get("status")?.jsonPrimitive?.contentOrNull
+        val latestEvent = sortedEvents.firstOrNull()
+
+        val mappedStatus = latestEvent?.status
+            ?: mapDhlSupplyChainStatus(unitStatus.orEmpty(), "")
+        val detail = latestEvent?.description
+            ?: mapDhlSupplyChainDescription(unitStatus.orEmpty())
+        val lastLocation = sortedEvents.firstOrNull { !it.location.isNullOrBlank() }?.location
+
+        return TrackingFetchResult.Success(
+            status = mappedStatus,
+            statusDetail = detail,
+            lastLocation = lastLocation,
+            estimatedDeliveryEpochMs = etaMs,
+            events = sortedEvents,
+            detectedCourier = Courier.DHL,
+            providerName = "DHL Supply Chain"
+        )
+    }
+
+    private fun mapDhlSupplyChainStatus(statusName: String, desc: String): ShipmentStatus {
+        val s = statusName.lowercase()
+        val d = desc.lowercase()
+        return when {
+            s.contains("deliver") || d.contains("consegnat") -> ShipmentStatus.DELIVERED
+            s.contains("out for delivery") || d.contains("in consegna") -> ShipmentStatus.OUT_FOR_DELIVERY
+            s.contains("pickup") || d.contains("pronto per il ritiro") -> ShipmentStatus.READY_FOR_PICKUP
+            s.contains("exception") || s.contains("cancel") || s.contains("delay") ||
+                d.contains("giacenza") || d.contains("anomalia") || d.contains("ritardo") -> ShipmentStatus.EXCEPTION
+            s.contains("transit") || s.contains("dispatch") || s.contains("shipped") ||
+                d.contains("in transito") || d.contains("partit") || d.contains("spedito") -> ShipmentStatus.IN_TRANSIT
+            s.contains("created") || s.contains("processing") || s.contains("planned") ||
+                d.contains("ricevut") || d.contains("evadibile") || d.contains("preparazione") -> ShipmentStatus.INFO_RECEIVED
+            else -> ShipmentStatus.IN_TRANSIT
+        }
+    }
+
+    private fun mapDhlSupplyChainDescription(statusName: String): String = when (statusName.lowercase()) {
+        "created" -> "Ordine ricevuto"
+        "processing" -> "In preparazione"
+        "planned" -> "Spedizione pianificata"
+        "dispatched" -> "Spedito dal magazzino DHL"
+        "in transit" -> "In transito"
+        "out for delivery" -> "In consegna"
+        "delivered" -> "Consegnato"
+        else -> statusName.ifBlank { "Aggiornamento DHL Supply Chain" }
+    }
+
+    companion object {
+        fun isDhlSupplyChainUrl(url: String?): Boolean =
+            !url.isNullOrBlank() && url.contains("mysctrackandtrace.dhl.com", ignoreCase = true)
+
+        fun extractTrackingNumberFromDhlSupplyChainUrl(url: String): String? {
+            if (!isDhlSupplyChainUrl(url)) return null
+            val params = parseQueryParams(url)
+            val id = params["id"] ?: params["order_id"] ?: return null
+            // e.g. "AIDA/DO75_SAMSUNG-SEI_7378796404" -> "7378796404"
+            val lastSegment = id.substringAfterLast('_').substringAfterLast('/')
+            return lastSegment.takeIf { it.length >= 5 } ?: id
+        }
+
+        private fun parseQueryParams(url: String): Map<String, String> {
+            val query = url.substringAfter('?', "")
+            if (query.isBlank()) return emptyMap()
+            return query.split('&')
+                .mapNotNull { pair ->
+                    val idx = pair.indexOf('=')
+                    if (idx <= 0) return@mapNotNull null
+                    val key = pair.substring(0, idx)
+                    val value = runCatching {
+                        java.net.URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                    }.getOrDefault(pair.substring(idx + 1))
+                    key to value
+                }
+                .toMap()
         }
     }
 }

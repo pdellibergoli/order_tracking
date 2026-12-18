@@ -128,7 +128,8 @@ class ParcelRepository(
         val result = orchestrator.fetch(
             request = TrackingRequest(
                 trackingNumber = entity.trackingNumber,
-                courier = Courier.fromCode(entity.courierCode)
+                courier = Courier.fromCode(entity.courierCode),
+                customTrackingUrl = entity.customTrackingUrl
             ),
             settings = settings
         )

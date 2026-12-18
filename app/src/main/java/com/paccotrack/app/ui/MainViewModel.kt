@@ -390,7 +390,12 @@ class MainViewModel(
                 estimatedDeliveryEpochMs = estimatedDeliveryEpochMs,
                 customTrackingUrl = customTrackingUrl
             )
-            _snackbarMessages.tryEmit("Dettagli aggiornati.")
+            if (com.paccotrack.app.data.tracking.DirectCourierProvider.isDhlSupplyChainUrl(customTrackingUrl)) {
+                parcelRepository.refreshParcel(parcelId, emitUpdate = false)
+                _snackbarMessages.tryEmit("Link DHL Supply Chain salvato e aggiornato!")
+            } else {
+                _snackbarMessages.tryEmit("Dettagli aggiornati.")
+            }
         }
     }
 
