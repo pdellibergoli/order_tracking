@@ -3,9 +3,13 @@ name: Build Android APK
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -33,9 +37,36 @@ jobs:
       - name: Assemble Debug APK
         run: ./gradlew assembleDebug --no-daemon
 
-      - name: Upload PaccoTrack Debug APK
+      - name: Rename APK for distribution
+        run: |
+          TAG_SUFFIX="${GITHUB_REF_NAME:-debug}"
+          cp app/build/outputs/apk/debug/app-debug.apk "PaccoTrack-${TAG_SUFFIX}.apk"
+
+      - name: Upload PaccoTrack Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: PaccoTrack-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: PaccoTrack-*.apk
           retention-days: 30
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          APK_FILE="PaccoTrack-${TAG}.apk"
+          gh release create "$TAG" "$APK_FILE" \
+            --title "PaccoTrack ${TAG}" \
+            --notes "Release **PaccoTrack ${TAG}** per Android (Kotlin + Jetpack Compose, Material 3).
+
+          ### Funzionalità principali
+          - **Ordinamento prioritario intelligente**: mette in cima i pacchi *In consegna*, *Pronti per il ritiro*, *Eccezioni* e poi i prossimi arrivi per ETA più vicina.
+          - **Suggerimento automatico corrieri**: Poste Italiane/SDA, BRT, GLS, DHL, UPS, FedEx, InPost, Amazon Logistics, TNT, DPD, Cainiao/AliExpress e UPU.
+          - **Scanner codice a barre / QR** (CameraX + ML Kit) e **incolla intelligente dagli appunti**.
+          - **Aggiornamento automatico all'apertura dell'app** + controllo periodico in background con **WorkManager** e notifiche Android.
+          - **Archivio separato** con auto-archiviazione configurabile alla consegna.
+          - **Provider modulari**: 17TRACK API v2.2, Ship24 API v1, connettori diretti e Modalità Demo integrata.
+
+          ### Installazione su Android
+          Scarica \`${APK_FILE}\` direttamente dal telefono e aprilo per installarlo (consenti l'installazione da origini sconosciute se richiesto)."
