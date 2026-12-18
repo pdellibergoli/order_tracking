@@ -167,4 +167,28 @@ class TrackingProviderParsingTest {
         val err = direct.parseAmazonShippingResponse(notFoundJson)
         assertTrue(err is TrackingFetchResult.Failure)
     }
+
+    @Test
+    fun demoRefreshProducesIdenticalHashesWhenStageUnchanged() = runTest {
+        val provider = DemoTrackingProvider()
+        val anchor = 1_766_050_000_000L
+
+        val first = provider.fetchTracking(
+            TrackingRequest("1Z999AA10123456784", Courier.UPS, isDemo = true, demoStage = 1, anchorEpochMs = anchor)
+        ) as TrackingFetchResult.Success
+        val second = provider.fetchTracking(
+            TrackingRequest("1Z999AA10123456784", Courier.UPS, isDemo = true, demoStage = 1, anchorEpochMs = anchor)
+        ) as TrackingFetchResult.Success
+
+        assertEquals(first.events.map { it.computeHash() }, second.events.map { it.computeHash() })
+        assertEquals(first.events.map { it.semanticKey() }, second.events.map { it.semanticKey() })
+        assertEquals(
+            com.paccotrack.app.data.repository.ParcelRepository.computeStateFingerprint(
+                first.status, first.statusDetail, first.lastLocation
+            ),
+            com.paccotrack.app.data.repository.ParcelRepository.computeStateFingerprint(
+                second.status, second.statusDetail, second.lastLocation
+            )
+        )
+    }
 }

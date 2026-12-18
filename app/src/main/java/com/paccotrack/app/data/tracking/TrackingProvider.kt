@@ -10,8 +10,12 @@ data class RawTrackingEvent(
     val location: String? = null,
     val status: ShipmentStatus = ShipmentStatus.IN_TRANSIT
 ) {
+    fun semanticKey(): String =
+        "${status.name}|${description.trim().lowercase()}|${location.orEmpty().trim().lowercase()}"
+
     fun computeHash(): String {
-        val input = "$timestampEpochMs|${description.trim().lowercase()}|${location.orEmpty().trim().lowercase()}"
+        val minuteBucket = timestampEpochMs / 60_000L
+        val input = "$minuteBucket|${semanticKey()}"
         val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray())
         return bytes.take(12).joinToString("") { "%02x".format(it) }
     }
@@ -43,7 +47,8 @@ data class TrackingRequest(
     val courier: Courier,
     val isDemo: Boolean = false,
     val demoStage: Int = 0,
-    val advanceDemoStage: Boolean = false
+    val advanceDemoStage: Boolean = false,
+    val anchorEpochMs: Long = 0L
 )
 
 interface TrackingProvider {

@@ -37,7 +37,8 @@ data class ParcelEntity(
     val isDemo: Boolean = false,
     val demoStage: Int = 0,
     val lastError: String? = null,
-    val customTrackingUrl: String? = null
+    val customTrackingUrl: String? = null,
+    val lastNotifiedKey: String? = null
 )
 
 @Entity(

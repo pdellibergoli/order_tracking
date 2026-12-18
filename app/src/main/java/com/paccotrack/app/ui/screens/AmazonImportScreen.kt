@@ -36,6 +36,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.paccotrack.app.data.amazon.AmazonOrderParser
+import com.paccotrack.app.data.amazon.AmazonScanResult
 import com.paccotrack.app.data.amazon.ImportedAmazonOrder
 import com.paccotrack.app.ui.components.CourierBadge
 import com.paccotrack.app.ui.components.StatusPill
@@ -69,7 +71,8 @@ fun AmazonImportScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf(initialUrl) }
     var isLoading by remember { mutableStateOf(true) }
-    var detectedOrders by remember { mutableStateOf<List<ImportedAmazonOrder>?>(null) }
+    var scanResult by remember { mutableStateOf<AmazonScanResult?>(null) }
+    var includeDelivered by remember { mutableStateOf(false) }
     val selectedOrderKeys = remember { mutableStateMapOf<String, Boolean>() }
 
     val isLoginPage = currentUrl.contains("/ap/signin", ignoreCase = true) ||
@@ -79,21 +82,21 @@ fun AmazonImportScreen(
     fun runScanOnCurrentPage() {
         val wv = webViewRef ?: return
         wv.evaluateJavascript(AmazonOrderParser.EXTRACTION_JS) { rawResult ->
-            val parsed = AmazonOrderParser.parseExtractedJson(rawResult)
-            if (parsed.isEmpty()) {
-                onShowMessage(
-                    "Nessun ordine rilevato in questa schermata. Accedi ad Amazon.it e apri 'I miei ordini' o 'Traccia pacco', poi riprova."
-                )
+            val result = AmazonOrderParser.scanExtractedJson(rawResult)
+            if (result.incomingOrders.isEmpty() && result.deliveredOrders.isEmpty()) {
+                val hint = if (result.skippedCancelledCount > 0) {
+                    "Nessun ordine in arrivo trovato in questa pagina (${result.skippedCancelledCount} annullati/resi esclusi automaticamente)."
+                } else {
+                    "Nessun ordine rilevato in questa schermata. Apri 'I miei ordini' o 'Traccia pacco' su Amazon.it e riprova."
+                }
+                onShowMessage(hint)
             } else {
                 selectedOrderKeys.clear()
-                parsed.forEach { order ->
-                    // Pre-select incoming / non-delivered orders by default
-                    selectedOrderKeys[order.orderId] = !order.isDelivered
-                }
-                if (selectedOrderKeys.values.none { it }) {
-                    parsed.forEach { selectedOrderKeys[it.orderId] = true }
-                }
-                detectedOrders = parsed
+                // Only pre-select incoming active orders; delivered orders are opt-in
+                result.incomingOrders.forEach { selectedOrderKeys[it.orderId] = true }
+                result.deliveredOrders.forEach { selectedOrderKeys[it.orderId] = false }
+                includeDelivered = result.incomingOrders.isEmpty()
+                scanResult = result
             }
         }
     }
@@ -105,7 +108,11 @@ fun AmazonImportScreen(
                     Column {
                         Text("Importa da Amazon.it", fontWeight = FontWeight.Bold)
                         Text(
-                            text = if (isLoginPage) "Accedi su Amazon.it" else "Apri 'I miei ordini' e premi Importa",
+                            text = if (isLoginPage) {
+                                "Accedi al tuo account Amazon.it"
+                            } else {
+                                "Legge gli ordini visibili in questa pagina"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -146,45 +153,42 @@ fun AmazonImportScreen(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (isLoginPage) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Il login avviene direttamente su amazon.it: PaccoTrack non legge né salva la tua password.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isLoginPage) {
+                                "Il login avviene direttamente su amazon.it: PaccoTrack non legge né salva la tua password."
+                            } else {
+                                "Scansiona gli ordini in arrivo visibili in questa schermata (esclude automaticamente annullati e resi)."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Button(
+                        onClick = { runScanOnCurrentPage() },
+                        enabled = !isLoading && !isLoginPage,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(12.dp)
                     ) {
-                        Button(
-                            onClick = { runScanOnCurrentPage() },
-                            enabled = !isLoading && !isLoginPage,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text("Leggi e importa ordini", fontWeight = FontWeight.SemiBold)
-                        }
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text("Leggi ordini in arrivo", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -242,78 +246,123 @@ fun AmazonImportScreen(
         }
     }
 
-    val ordersToReview = detectedOrders
-    if (ordersToReview != null) {
-        val selectedList = ordersToReview.filter { selectedOrderKeys[it.orderId] == true }
+    val currentScan = scanResult
+    if (currentScan != null) {
+        val visibleOrders = if (includeDelivered) {
+            currentScan.incomingOrders + currentScan.deliveredOrders
+        } else {
+            currentScan.incomingOrders
+        }
+        val selectedList = visibleOrders.filter { selectedOrderKeys[it.orderId] == true }
 
         AlertDialog(
-            onDismissRequest = { detectedOrders = null },
+            onDismissRequest = { scanResult = null },
             title = {
                 Text(
-                    text = "Ordini trovati (${ordersToReview.size})",
+                    text = if (currentScan.incomingOrders.isNotEmpty()) {
+                        "Ordini in arrivo (${currentScan.incomingOrders.size})"
+                    } else {
+                        "Nessun ordine in arrivo"
+                    },
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Seleziona gli ordini da importare o aggiornare in PaccoTrack:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(320.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(ordersToReview, key = { it.orderId }) { order ->
-                            val checked = selectedOrderKeys[order.orderId] == true
-                            val etaLabel = DateFormatters.formatEtaBadge(order.estimatedDeliveryEpochMs)
+                    if (currentScan.skippedCancelledCount > 0 || currentScan.deliveredOrders.isNotEmpty()) {
+                        val infoParts = buildList {
+                            if (currentScan.skippedCancelledCount > 0) {
+                                add("${currentScan.skippedCancelledCount} annullati/resi esclusi")
+                            }
+                            if (currentScan.deliveredOrders.isNotEmpty()) {
+                                add("${currentScan.deliveredOrders.size} già consegnati")
+                            }
+                        }
+                        Text(
+                            text = "Filtrati dalla pagina: ${infoParts.joinToString(" • ")}.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
 
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Checkbox(
-                                        checked = checked,
-                                        onCheckedChange = { selectedOrderKeys[order.orderId] = it }
-                                    )
-                                    CourierBadge(courier = order.courier, width = 38.dp, height = 24.dp)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = order.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
+                    if (currentScan.deliveredOrders.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Mostra anche consegnati (${currentScan.deliveredOrders.size})",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Switch(
+                                checked = includeDelivered,
+                                onCheckedChange = { includeDelivered = it }
+                            )
+                        }
+                    }
+
+                    if (visibleOrders.isEmpty()) {
+                        Text(
+                            text = "Tutti gli ordini visibili in questa schermata risultano già consegnati o annullati.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(300.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(visibleOrders, key = { it.orderId }) { order ->
+                                val checked = selectedOrderKeys[order.orderId] == true
+                                val etaLabel = DateFormatters.formatEtaBadge(order.estimatedDeliveryEpochMs)
+
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { selectedOrderKeys[order.orderId] = it }
                                         )
-                                        Text(
-                                            text = order.statusText,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(top = 2.dp)
-                                        ) {
-                                            StatusPill(status = order.status)
-                                            if (etaLabel != null) {
-                                                Text(
-                                                    text = etaLabel,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
+                                        CourierBadge(courier = order.courier, width = 38.dp, height = 24.dp)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = order.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = order.statusText,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(top = 2.dp)
+                                            ) {
+                                                StatusPill(status = order.status)
+                                                if (etaLabel != null) {
+                                                    Text(
+                                                        text = etaLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
                                             }
                                         }
                                     }
+                                    HorizontalDivider()
                                 }
-                                HorizontalDivider()
                             }
                         }
                     }
@@ -322,7 +371,7 @@ fun AmazonImportScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        detectedOrders = null
+                        scanResult = null
                         onImportOrders(selectedList)
                     },
                     enabled = selectedList.isNotEmpty()
@@ -331,8 +380,8 @@ fun AmazonImportScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { detectedOrders = null }) {
-                    Text("Annulla")
+                TextButton(onClick = { scanResult = null }) {
+                    Text("Chiudi")
                 }
             }
         )

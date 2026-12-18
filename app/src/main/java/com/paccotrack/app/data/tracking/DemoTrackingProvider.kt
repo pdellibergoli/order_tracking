@@ -21,9 +21,14 @@ class DemoTrackingProvider : TrackingProvider {
     override val displayName: String = "Demo Simulator"
 
     override suspend fun fetchTracking(request: TrackingRequest): TrackingFetchResult {
-        val now = System.currentTimeMillis()
         val hourMs = 3_600_000L
         val dayMs = 86_400_000L
+        // Anchor timestamps to parcel creation time so refreshing the same stage is 100% deterministic
+        val baseTime = if (request.anchorEpochMs > 0L) {
+            (request.anchorEpochMs / 60_000L) * 60_000L
+        } else {
+            (System.currentTimeMillis() / 3_600_000L) * 3_600_000L
+        }
 
         val seed = abs(request.trackingNumber.hashCode())
         val hubs = listOf(
@@ -49,7 +54,7 @@ class DemoTrackingProvider : TrackingProvider {
 
         // Stage 0: Label created
         events += RawTrackingEvent(
-            timestampEpochMs = now - 36 * hourMs,
+            timestampEpochMs = baseTime - 36 * hourMs,
             description = "Spedizione registrata presso ${request.courier.displayName}. Dati trasmessi dal mittente.",
             location = originHub,
             status = ShipmentStatus.INFO_RECEIVED
@@ -57,13 +62,13 @@ class DemoTrackingProvider : TrackingProvider {
 
         if (targetStage >= 1) {
             events += RawTrackingEvent(
-                timestampEpochMs = now - 22 * hourMs,
+                timestampEpochMs = baseTime - 22 * hourMs,
                 description = "Pacco ritirato e preso in carico dal corriere.",
                 location = originHub,
                 status = ShipmentStatus.IN_TRANSIT
             )
             events += RawTrackingEvent(
-                timestampEpochMs = now - 8 * hourMs,
+                timestampEpochMs = baseTime - 8 * hourMs,
                 description = "In transito verso la filiale di destinazione.",
                 location = transitHub,
                 status = ShipmentStatus.IN_TRANSIT
@@ -72,14 +77,14 @@ class DemoTrackingProvider : TrackingProvider {
 
         if (targetStage >= 2) {
             events += RawTrackingEvent(
-                timestampEpochMs = now - 2 * hourMs,
+                timestampEpochMs = baseTime - 2 * hourMs,
                 description = "Arrivato alla filiale locale di $destCity.",
                 location = "Filiale $destCity",
                 status = ShipmentStatus.IN_TRANSIT
             )
             val isPickup = request.courier == Courier.INPOST
             events += RawTrackingEvent(
-                timestampEpochMs = now - 35 * 60_000L,
+                timestampEpochMs = baseTime - 35 * 60_000L,
                 description = if (isPickup) {
                     "Pacco depositato nel Locker InPost $destCity Centro. Pronto per il ritiro!"
                 } else {
@@ -92,7 +97,7 @@ class DemoTrackingProvider : TrackingProvider {
 
         if (targetStage >= 3) {
             events += RawTrackingEvent(
-                timestampEpochMs = now - 5 * 60_000L,
+                timestampEpochMs = baseTime - 5 * 60_000L,
                 description = "Consegnato al destinatario. Firma acquisita.",
                 location = "$destCity, IT",
                 status = ShipmentStatus.DELIVERED
@@ -104,9 +109,9 @@ class DemoTrackingProvider : TrackingProvider {
 
         val eta = when (latest.status) {
             ShipmentStatus.OUT_FOR_DELIVERY,
-            ShipmentStatus.READY_FOR_PICKUP -> now + 3 * hourMs
-            ShipmentStatus.IN_TRANSIT -> now + ((seed % 3) + 1) * dayMs
-            ShipmentStatus.INFO_RECEIVED -> now + 3 * dayMs
+            ShipmentStatus.READY_FOR_PICKUP -> baseTime + 3 * hourMs
+            ShipmentStatus.IN_TRANSIT -> baseTime + ((seed % 3) + 1) * dayMs
+            ShipmentStatus.INFO_RECEIVED -> baseTime + 3 * dayMs
             ShipmentStatus.DELIVERED -> latest.timestampEpochMs
             else -> null
         }

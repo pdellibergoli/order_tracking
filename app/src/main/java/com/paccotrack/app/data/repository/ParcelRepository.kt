@@ -126,7 +126,10 @@ class ParcelRepository(
             )
         }
         val previousStatus = ShipmentStatus.fromCode(entity.status)
-        val existingHashes = parcelDao.getEventHashes(parcelId).toSet()
+        val existingHashes = record.events.map { it.eventHash }.toSet()
+        val existingSemanticKeys = record.events.map {
+            "${ShipmentStatus.fromCode(it.statusCode).name}|${it.description.trim().lowercase()}|${it.location.orEmpty().trim().lowercase()}"
+        }.toSet()
         val settings = settingsRepository.getCurrentSettings()
 
         val result = orchestrator.fetch(
@@ -135,7 +138,8 @@ class ParcelRepository(
                 courier = Courier.fromCode(entity.courierCode),
                 isDemo = entity.isDemo,
                 demoStage = entity.demoStage,
-                advanceDemoStage = advanceDemoStage
+                advanceDemoStage = advanceDemoStage,
+                anchorEpochMs = entity.createdAtEpochMs
             ),
             settings = settings
         )
@@ -143,47 +147,73 @@ class ParcelRepository(
         val now = System.currentTimeMillis()
         return when (result) {
             is TrackingFetchResult.Success -> {
-                val eventEntities = result.events.map { raw ->
-                    TrackingEventEntity(
-                        parcelId = parcelId,
-                        timestampEpochMs = raw.timestampEpochMs,
-                        description = raw.description,
-                        location = raw.location,
-                        statusCode = raw.status.name,
-                        eventHash = raw.computeHash()
-                    )
-                }
+                val genuinelyNewEvents = result.events
+                    .filter { raw ->
+                        raw.computeHash() !in existingHashes &&
+                            raw.semanticKey() !in existingSemanticKeys
+                    }
+                    .map { raw ->
+                        TrackingEventEntity(
+                            parcelId = parcelId,
+                            timestampEpochMs = raw.timestampEpochMs,
+                            description = raw.description,
+                            location = raw.location,
+                            statusCode = raw.status.name,
+                            eventHash = raw.computeHash()
+                        )
+                    }
 
-                val newEventCount = eventEntities.count { it.eventHash !in existingHashes }
-                if (eventEntities.isNotEmpty()) {
-                    parcelDao.insertEvents(eventEntities)
+                if (genuinelyNewEvents.isNotEmpty()) {
+                    parcelDao.insertEvents(genuinelyNewEvents)
                 }
 
                 val newestEventMs = result.events.maxOfOrNull { it.timestampEpochMs } ?: entity.lastEventEpochMs
                 val deliveredNow = result.status == ShipmentStatus.DELIVERED
                 val shouldAutoArchive = deliveredNow && settings.autoArchiveDelivered && !entity.isArchived
                 val resolvedCourierCode = result.detectedCourier?.code ?: entity.courierCode
+                val resolvedLocation = result.lastLocation ?: entity.lastLocation
+
+                val currentFingerprint = computeStateFingerprint(
+                    status = result.status,
+                    statusDetail = result.statusDetail,
+                    lastLocation = resolvedLocation
+                )
+                val previousFingerprint = entity.lastNotifiedKey
+                    ?: if (previousStatus != ShipmentStatus.PENDING) {
+                        computeStateFingerprint(previousStatus, entity.statusDetail, entity.lastLocation)
+                    } else {
+                        null
+                    }
+
+                val statusChanged = previousStatus != result.status
+                val stateIsNew = currentFingerprint != previousFingerprint
+                val hadBaseline = existingHashes.isNotEmpty() || previousStatus != ShipmentStatus.PENDING
+                val hasMeaningfulUpdate = hadBaseline && stateIsNew && (statusChanged || genuinelyNewEvents.isNotEmpty())
+
+                val shouldNotify = emitUpdate && hasMeaningfulUpdate && !entity.notificationsMuted
+                val nextNotifiedKey = if (!emitUpdate || shouldNotify || entity.lastNotifiedKey == null) {
+                    currentFingerprint
+                } else {
+                    entity.lastNotifiedKey
+                }
 
                 val updated = entity.copy(
                     courierCode = resolvedCourierCode,
                     status = result.status.name,
                     statusDetail = result.statusDetail,
-                    lastLocation = result.lastLocation ?: entity.lastLocation,
+                    lastLocation = resolvedLocation,
                     estimatedDeliveryEpochMs = result.estimatedDeliveryEpochMs ?: entity.estimatedDeliveryEpochMs,
                     lastEventEpochMs = newestEventMs,
                     lastCheckedEpochMs = now,
                     deliveredAtEpochMs = if (deliveredNow) (entity.deliveredAtEpochMs ?: newestEventMs ?: now) else entity.deliveredAtEpochMs,
                     isArchived = if (shouldAutoArchive) true else entity.isArchived,
                     demoStage = result.nextDemoStage ?: entity.demoStage,
-                    lastError = null
+                    lastError = null,
+                    lastNotifiedKey = nextNotifiedKey
                 )
                 parcelDao.updateParcel(updated)
 
-                val statusChanged = previousStatus != result.status
-                val hasMeaningfulChange = (statusChanged || newEventCount > 0) &&
-                    (existingHashes.isNotEmpty() || previousStatus != ShipmentStatus.PENDING)
-
-                val notification = if (emitUpdate && hasMeaningfulChange && !entity.notificationsMuted) {
+                val notification = if (shouldNotify) {
                     val domainTitle = entity.title.ifBlank {
                         "${Courier.fromCode(resolvedCourierCode).displayName} • ${entity.trackingNumber}"
                     }
@@ -303,6 +333,7 @@ class ParcelRepository(
 
             if (existing == null) {
                 val shouldArchive = order.isDelivered && settings.autoArchiveDelivered
+                val initialFingerprint = computeStateFingerprint(order.status, order.statusText, "Amazon.it")
                 val parcelId = parcelDao.insertParcel(
                     ParcelEntity(
                         trackingNumber = normalizedTracking,
@@ -319,7 +350,8 @@ class ParcelRepository(
                         deliveredAtEpochMs = if (order.isDelivered) now else null,
                         isArchived = shouldArchive,
                         isDemo = false,
-                        customTrackingUrl = order.trackingUrl
+                        customTrackingUrl = order.trackingUrl,
+                        lastNotifiedKey = initialFingerprint
                     )
                 )
                 parcelDao.insertEvents(
@@ -341,8 +373,10 @@ class ParcelRepository(
                 }
             } else {
                 val prevStatus = ShipmentStatus.fromCode(existing.status)
-                val statusChanged = prevStatus != order.status
-                val detailChanged = existing.statusDetail != order.statusText
+                val currentFingerprint = computeStateFingerprint(order.status, order.statusText, "Amazon.it")
+                val previousFingerprint = existing.lastNotifiedKey
+                    ?: computeStateFingerprint(prevStatus, existing.statusDetail, existing.lastLocation)
+                val stateChanged = currentFingerprint != previousFingerprint
                 val shouldArchive = order.isDelivered && settings.autoArchiveDelivered && !existing.isArchived
 
                 val updatedEntity = existing.copy(
@@ -352,16 +386,17 @@ class ParcelRepository(
                     status = order.status.name,
                     statusDetail = order.statusText,
                     estimatedDeliveryEpochMs = order.estimatedDeliveryEpochMs ?: existing.estimatedDeliveryEpochMs,
-                    lastEventEpochMs = if (statusChanged || detailChanged) now else existing.lastEventEpochMs,
+                    lastEventEpochMs = if (stateChanged) now else existing.lastEventEpochMs,
                     lastCheckedEpochMs = now,
                     deliveredAtEpochMs = if (order.isDelivered) (existing.deliveredAtEpochMs ?: now) else existing.deliveredAtEpochMs,
                     isArchived = if (shouldArchive) true else existing.isArchived,
                     customTrackingUrl = order.trackingUrl ?: existing.customTrackingUrl,
-                    lastError = null
+                    lastError = null,
+                    lastNotifiedKey = if (stateChanged || existing.lastNotifiedKey == null) currentFingerprint else existing.lastNotifiedKey
                 )
                 parcelDao.updateParcel(updatedEntity)
 
-                if (statusChanged || detailChanged) {
+                if (stateChanged) {
                     parcelDao.insertEvents(
                         listOf(
                             TrackingEventEntity(
@@ -437,4 +472,16 @@ class ParcelRepository(
         val notes: String,
         val stage: Int
     )
+
+    companion object {
+        fun computeStateFingerprint(
+            status: ShipmentStatus,
+            statusDetail: String,
+            lastLocation: String?
+        ): String = listOf(
+            status.name,
+            statusDetail.trim().lowercase().replace(Regex("\\s+"), " "),
+            lastLocation.orEmpty().trim().lowercase().replace(Regex("\\s+"), " ")
+        ).joinToString("|")
+    }
 }

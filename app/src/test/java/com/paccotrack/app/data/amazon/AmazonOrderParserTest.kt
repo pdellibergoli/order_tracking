@@ -111,4 +111,59 @@ class AmazonOrderParserTest {
             Instant.ofEpochMilli(orders.first().estimatedDeliveryEpochMs!!).atZone(utc).toLocalDate()
         )
     }
+
+    @Test
+    fun excludesCancelledRefundedReturnedAndDigitalOrdersAndSeparatesDelivered() {
+        val raw = """
+            [
+              {
+                "orderId": "405-1000000-0000001",
+                "title": "Mouse Logitech",
+                "statusText": "In arrivo domani",
+                "cardText": "Ordine effettuato 17 dicembre In arrivo domani Traccia il mio pacco",
+                "trackingUrl": "https://www.amazon.it/progress-tracker/package?orderId=405-1000000-0000001",
+                "hasTrackLink": true
+              },
+              {
+                "orderId": "405-1000000-0000002",
+                "title": "Cover telefono",
+                "statusText": "",
+                "cardText": "Ordine effettuato 10 novembre Ordine annullato Totale EUR 12,99",
+                "trackingUrl": "",
+                "hasTrackLink": false
+              },
+              {
+                "orderId": "405-1000000-0000003",
+                "title": "Caricabatterie",
+                "statusText": "Rimborso completato",
+                "cardText": "Reso ricevuto e rimborso emesso",
+                "trackingUrl": "",
+                "hasTrackLink": false
+              },
+              {
+                "orderId": "405-1000000-0000004",
+                "title": "eBook Kindle",
+                "statusText": "Ordine digitale",
+                "cardText": "Ordine digitale Kindle Store",
+                "trackingUrl": "",
+                "hasTrackLink": false
+              },
+              {
+                "orderId": "405-1000000-0000005",
+                "title": "Lampada LED",
+                "statusText": "Consegnato 12 dicembre",
+                "cardText": "Consegnato 12 dicembre Il pacco è stato lasciato vicino alla porta",
+                "trackingUrl": "",
+                "hasTrackLink": false
+              }
+            ]
+        """.trimIndent()
+
+        val scan = AmazonOrderParser.scanExtractedJson(raw, referenceDate = refDate, zoneId = utc)
+        assertEquals(1, scan.incomingOrders.size)
+        assertEquals("405-1000000-0000001", scan.incomingOrders.first().orderId)
+        assertEquals(1, scan.deliveredOrders.size)
+        assertEquals("405-1000000-0000005", scan.deliveredOrders.first().orderId)
+        assertEquals(3, scan.skippedCancelledCount)
+    }
 }
