@@ -1,0 +1,275 @@
+package com.paccotrack.app.data.tracking
+
+import com.paccotrack.app.domain.model.Courier
+import com.paccotrack.app.domain.model.ShipmentStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+
+/**
+ * Modular direct courier adapters for carriers offering public JSON/REST endpoints
+ * (Poste Italiane / SDA, InPost, and GLS Italy). Gracefully degrades when a carrier
+ * blocks direct calls or requires an aggregator API.
+ */
+class DirectCourierProvider(
+    private val httpClient: OkHttpClient,
+    private val json: Json = Json { ignoreUnknownKeys = true }
+) : TrackingProvider {
+
+    override val id: String = "direct"
+    override val displayName: String = "Connettori Diretti"
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val userAgent =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+    override suspend fun fetchTracking(request: TrackingRequest): TrackingFetchResult =
+        withContext(Dispatchers.IO) {
+            when (request.courier) {
+                Courier.POSTE_ITALIANE -> fetchPosteItaliane(request.trackingNumber)
+                Courier.INPOST -> fetchInPost(request.trackingNumber)
+                Courier.GLS -> fetchGlsItaly(request.trackingNumber)
+                else -> TrackingFetchResult.NotSupported(
+                    "Nessun connettore diretto per ${request.courier.displayName}. Configura un'API aggregatore (17TRACK / Ship24) o usa il link ufficiale."
+                )
+            }
+        }
+
+    private fun fetchPosteItaliane(trackingNumber: String): TrackingFetchResult {
+        return try {
+            val payload = buildJsonObject {
+                put("tipoRichiedente", JsonPrimitive("WEB"))
+                put("codiceSpedizione", JsonPrimitive(trackingNumber))
+                put("periodoRicerca", JsonPrimitive(1))
+            }
+
+            val req = Request.Builder()
+                .url("https://www.poste.it/online/dovequando/DQ-REST/ricercasemplice")
+                .addHeader("User-Agent", userAgent)
+                .addHeader("Accept", "application/json")
+                .addHeader("Content-Type", "application/json;charset=UTF-8")
+                .addHeader("Origin", "https://www.poste.it")
+                .addHeader("Referer", "https://www.poste.it/cerca/index.html")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+
+            httpClient.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return TrackingFetchResult.Failure("Poste Italiane ha risposto HTTP ${response.code}")
+                }
+                val body = response.body?.string().orEmpty()
+                parsePosteResponse(body)
+            }
+        } catch (e: Exception) {
+            TrackingFetchResult.Failure("Connettore Poste Italiane non raggiungibile: ${e.localizedMessage ?: "errore di rete"}")
+        }
+    }
+
+    internal fun parsePosteResponse(body: String): TrackingFetchResult {
+        val root = json.parseToJsonElement(body).jsonObject
+        val movimenti = root["listaMovimenti"]?.jsonArray ?: JsonArray(emptyList())
+        if (movimenti.isEmpty()) {
+            val esito = root["esitoRicerca"]?.jsonPrimitive?.contentOrNull
+            return TrackingFetchResult.Failure(
+                esito?.takeIf { it.isNotBlank() } ?: "Spedizione non ancora presente nei sistemi Poste Italiane."
+            )
+        }
+
+        val events = movimenti.mapNotNull { elem ->
+            val obj = elem.jsonObject
+            val desc = obj["statoLavorazione"]?.jsonPrimitive?.contentOrNull
+                ?: obj["box"]?.jsonPrimitive?.contentOrNull
+                ?: return@mapNotNull null
+            val location = obj["luogo"]?.jsonPrimitive?.contentOrNull
+            val epochMs = obj["dataOra"]?.jsonPrimitive?.longOrNull
+                ?: TrackingDateParser.parseToEpochMs(obj["data"]?.jsonPrimitive?.contentOrNull)
+                ?: System.currentTimeMillis()
+
+            RawTrackingEvent(
+                timestampEpochMs = epochMs,
+                description = desc,
+                location = location?.takeIf { it.isNotBlank() },
+                status = inferItalianStatus(desc)
+            )
+        }.sortedByDescending { it.timestampEpochMs }
+
+        val latest = events.first()
+        val etaMs = root["dataConsegnaPrevista"]?.jsonPrimitive?.longOrNull
+            ?: TrackingDateParser.parseToEpochMs(root["dataConsegnaPrevista"]?.jsonPrimitive?.contentOrNull)
+
+        return TrackingFetchResult.Success(
+            status = latest.status,
+            statusDetail = latest.description,
+            lastLocation = events.firstOrNull { !it.location.isNullOrBlank() }?.location,
+            estimatedDeliveryEpochMs = etaMs,
+            events = events,
+            detectedCourier = Courier.POSTE_ITALIANE,
+            providerName = "Poste Italiane Diretto"
+        )
+    }
+
+    private fun fetchInPost(trackingNumber: String): TrackingFetchResult {
+        return try {
+            val req = Request.Builder()
+                .url("https://api-shipx-it.easypack24.net/v1/tracking/$trackingNumber")
+                .addHeader("User-Agent", userAgent)
+                .addHeader("Accept", "application/json")
+                .get()
+                .build()
+
+            httpClient.newCall(req).execute().use { response ->
+                if (response.code == 404) {
+                    return TrackingFetchResult.Failure("Codice InPost non trovato.")
+                }
+                if (!response.isSuccessful) {
+                    return TrackingFetchResult.Failure("InPost ha risposto HTTP ${response.code}")
+                }
+                val body = response.body?.string().orEmpty()
+                parseInPostResponse(body)
+            }
+        } catch (e: Exception) {
+            TrackingFetchResult.Failure("Connettore InPost non raggiungibile: ${e.localizedMessage ?: "errore di rete"}")
+        }
+    }
+
+    internal fun parseInPostResponse(body: String): TrackingFetchResult {
+        val root = json.parseToJsonElement(body).jsonObject
+        val details = root["tracking_details"]?.jsonArray ?: JsonArray(emptyList())
+        if (details.isEmpty()) {
+            return TrackingFetchResult.Failure("Nessun evento ancora registrato su InPost.")
+        }
+
+        val events = details.mapNotNull { elem ->
+            val obj = elem.jsonObject
+            val rawStatus = obj["status"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val dt = obj["datetime"]?.jsonPrimitive?.contentOrNull
+            val agency = obj["agency"]?.jsonPrimitive?.contentOrNull
+            val description = mapInPostDescription(rawStatus)
+            RawTrackingEvent(
+                timestampEpochMs = TrackingDateParser.parseToEpochMs(dt) ?: System.currentTimeMillis(),
+                description = description,
+                location = agency?.takeIf { it.isNotBlank() },
+                status = mapInPostStatus(rawStatus)
+            )
+        }.sortedByDescending { it.timestampEpochMs }
+
+        val latest = events.first()
+        return TrackingFetchResult.Success(
+            status = latest.status,
+            statusDetail = latest.description,
+            lastLocation = events.firstOrNull { !it.location.isNullOrBlank() }?.location,
+            estimatedDeliveryEpochMs = null,
+            events = events,
+            detectedCourier = Courier.INPOST,
+            providerName = "InPost Diretto"
+        )
+    }
+
+    private fun fetchGlsItaly(trackingNumber: String): TrackingFetchResult {
+        return try {
+            val req = Request.Builder()
+                .url("https://www.gls-italy.com/api/tracking?code=$trackingNumber")
+                .addHeader("User-Agent", userAgent)
+                .addHeader("Accept", "application/json")
+                .get()
+                .build()
+
+            httpClient.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return TrackingFetchResult.Failure(
+                        "Endpoint diretto GLS non disponibile (HTTP ${response.code}). Usa 17TRACK/Ship24 o apri il sito GLS."
+                    )
+                }
+                val body = response.body?.string().orEmpty()
+                if (!body.trimStart().startsWith("{")) {
+                    return TrackingFetchResult.Failure(
+                        "GLS richiede verifica browser. Configura 17TRACK/Ship24 oppure apri il tracking ufficiale."
+                    )
+                }
+                val root = json.parseToJsonElement(body).jsonObject
+                val list = root["events"]?.jsonArray ?: JsonArray(emptyList())
+                if (list.isEmpty()) {
+                    return TrackingFetchResult.Failure("Nessun evento trovato su GLS Italy.")
+                }
+                val events = list.mapNotNull { elem ->
+                    val obj = elem.jsonObject
+                    val desc = obj["description"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                    val loc = obj["location"]?.jsonPrimitive?.contentOrNull
+                    val date = obj["date"]?.jsonPrimitive?.contentOrNull
+                    RawTrackingEvent(
+                        timestampEpochMs = TrackingDateParser.parseToEpochMs(date) ?: System.currentTimeMillis(),
+                        description = desc,
+                        location = loc,
+                        status = inferItalianStatus(desc)
+                    )
+                }.sortedByDescending { it.timestampEpochMs }
+
+                val latest = events.first()
+                TrackingFetchResult.Success(
+                    status = latest.status,
+                    statusDetail = latest.description,
+                    lastLocation = latest.location,
+                    estimatedDeliveryEpochMs = null,
+                    events = events,
+                    detectedCourier = Courier.GLS,
+                    providerName = "GLS Diretto"
+                )
+            }
+        } catch (e: Exception) {
+            TrackingFetchResult.Failure("Connettore GLS non raggiungibile: ${e.localizedMessage ?: "errore di rete"}")
+        }
+    }
+
+    private fun inferItalianStatus(description: String): ShipmentStatus {
+        val d = description.lowercase()
+        return when {
+            d.contains("consegnat") || d.contains("ritirato dal destinatario") -> ShipmentStatus.DELIVERED
+            d.contains("in consegna") || d.contains("affidata al portalettere") || d.contains("corriere in uscita") ->
+                ShipmentStatus.OUT_FOR_DELIVERY
+            d.contains("pronto per il ritiro") || d.contains("disponibile per il ritiro") ||
+                d.contains("ufficio postale") && d.contains("ritiro") || d.contains("locker") ->
+                ShipmentStatus.READY_FOR_PICKUP
+            d.contains("tentativo") || d.contains("giacenza") || d.contains("destinatario assente") ||
+                d.contains("indirizzo errato") || d.contains("anomalia") ->
+                ShipmentStatus.EXCEPTION
+            d.contains("etichetta") || d.contains("presa in carico telematica") || d.contains("preavviso") ->
+                ShipmentStatus.INFO_RECEIVED
+            else -> ShipmentStatus.IN_TRANSIT
+        }
+    }
+
+    private fun mapInPostStatus(raw: String): ShipmentStatus = when (raw.lowercase()) {
+        "delivered", "collected_from_compartment" -> ShipmentStatus.DELIVERED
+        "ready_to_pickup", "ready_to_pickup_from_pok", "ready_to_pickup_from_branch" -> ShipmentStatus.READY_FOR_PICKUP
+        "out_for_delivery" -> ShipmentStatus.OUT_FOR_DELIVERY
+        "avizo", "undelivered", "rejected_by_receiver", "returned_to_sender" -> ShipmentStatus.EXCEPTION
+        "created", "confirmed", "offers_prepared" -> ShipmentStatus.INFO_RECEIVED
+        else -> ShipmentStatus.IN_TRANSIT
+    }
+
+    private fun mapInPostDescription(raw: String): String = when (raw.lowercase()) {
+        "created", "confirmed" -> "Spedizione creata dal mittente"
+        "dispatched_by_sender" -> "Pacco affidato a InPost"
+        "collected_from_sender" -> "Ritirato dal corriere InPost"
+        "taken_by_courier" -> "Preso in carico dal corriere"
+        "adopted_at_source_branch" -> "Arrivato alla filiale di partenza"
+        "sent_from_source_branch" -> "Partito dalla filiale di origine"
+        "adopted_at_sorting_center" -> "In smistamento al centro InPost"
+        "out_for_delivery" -> "In consegna verso il Locker / Punto Ritiro"
+        "ready_to_pickup" -> "Pronto per il ritiro nel Locker InPost"
+        "delivered" -> "Pacco ritirato / consegnato"
+        else -> raw.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    }
+}

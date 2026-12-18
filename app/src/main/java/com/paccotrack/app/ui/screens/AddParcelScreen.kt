@@ -1,0 +1,399 @@
+package com.paccotrack.app.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.paccotrack.app.domain.detection.CourierDetector
+import com.paccotrack.app.domain.model.Courier
+import com.paccotrack.app.ui.components.CourierBadge
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun AddParcelScreen(
+    scannedCode: String?,
+    onConsumeScannedCode: () -> Unit,
+    onOpenScanner: () -> Unit,
+    onSave: (trackingNumber: String, courier: Courier, title: String, notes: String) -> Unit,
+    onBack: () -> Unit
+) {
+    val clipboardManager = LocalClipboardManager.current
+
+    var trackingNumber by rememberSaveable { mutableStateOf("") }
+    var title by rememberSaveable { mutableStateOf("") }
+    var notes by rememberSaveable { mutableStateOf("") }
+    var selectedCourierCode by rememberSaveable { mutableStateOf<String?>(null) }
+    var userManuallyPickedCourier by rememberSaveable { mutableStateOf(false) }
+    var courierMenuExpanded by remember { mutableStateOf(false) }
+
+    // Detect tracking candidate in clipboard when opening the screen
+    val clipboardCandidate = remember {
+        CourierDetector.extractTrackingCandidateFromText(clipboardManager.getText()?.text)
+    }
+
+    // Consume barcode result when returning from CameraX scanner
+    LaunchedEffect(scannedCode) {
+        if (!scannedCode.isNullOrBlank()) {
+            val extracted = CourierDetector.extractTrackingCandidateFromText(scannedCode)
+                ?: CourierDetector.normalize(scannedCode)
+            trackingNumber = extracted
+            userManuallyPickedCourier = false
+            onConsumeScannedCode()
+        }
+    }
+
+    val suggestions = remember(trackingNumber) {
+        CourierDetector.suggest(trackingNumber)
+    }
+
+    // Automatically pick top-confidence suggested courier unless the user manually overrode it
+    LaunchedEffect(suggestions) {
+        if (!userManuallyPickedCourier && suggestions.isNotEmpty()) {
+            selectedCourierCode = suggestions.first().courier.code
+        }
+    }
+
+    val selectedCourier = selectedCourierCode?.let { Courier.fromCode(it) }
+        ?: suggestions.firstOrNull()?.courier
+        ?: Courier.OTHER
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Nuova spedizione") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Indietro")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Smart clipboard suggestion banner
+            if (!clipboardCandidate.isNullOrBlank() &&
+                CourierDetector.normalize(trackingNumber) != clipboardCandidate
+            ) {
+                val clipSuggestions = remember(clipboardCandidate) {
+                    CourierDetector.suggest(clipboardCandidate, maxSuggestions = 1)
+                }
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Codice rilevato negli appunti",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = buildString {
+                                    append(clipboardCandidate)
+                                    clipSuggestions.firstOrNull()?.let {
+                                        append(" (${it.courier.shortCode})")
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                trackingNumber = clipboardCandidate
+                                userManuallyPickedCourier = false
+                            }
+                        ) {
+                            Text("Usa codice", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // Tracking code input + quick Paste & Scan actions
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = trackingNumber,
+                    onValueChange = {
+                        trackingNumber = it
+                        userManuallyPickedCourier = false
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Codice di tracciamento *") },
+                    placeholder = { Text("es. 1Z999AA10123456784, MI482910384...") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val clipText = clipboardManager.getText()?.text
+                            val extracted = CourierDetector.extractTrackingCandidateFromText(clipText)
+                                ?: clipText?.trim().orEmpty()
+                            if (extracted.isNotBlank()) {
+                                trackingNumber = extracted
+                                userManuallyPickedCourier = false
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentPaste,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text("Incolla")
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenScanner,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.QrCodeScanner,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text("Scansiona")
+                    }
+                }
+            }
+
+            // Live Auto-Suggested Couriers section
+            if (suggestions.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (suggestions.size == 1) {
+                                    "Corriere suggerito"
+                                } else {
+                                    "Corrieri suggeriti (${suggestions.size})"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            suggestions.forEach { suggestion ->
+                                val isSelected = selectedCourier == suggestion.courier
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        selectedCourierCode = suggestion.courier.code
+                                        userManuallyPickedCourier = true
+                                    },
+                                    leadingIcon = if (isSelected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    label = {
+                                        Text("${suggestion.courier.displayName} • ${suggestion.confidence.labelIt}")
+                                    }
+                                )
+                            }
+                        }
+
+                        suggestions.firstOrNull { it.courier == selectedCourier }?.let { activeSuggestion ->
+                            Text(
+                                text = activeSuggestion.reason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Full courier selector dropdown
+            ExposedDropdownMenuBox(
+                expanded = courierMenuExpanded,
+                onExpandedChange = { courierMenuExpanded = !courierMenuExpanded }
+            ) {
+                OutlinedTextField(
+                    value = selectedCourier.displayName,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Corriere") },
+                    leadingIcon = {
+                        CourierBadge(
+                            courier = selectedCourier,
+                            modifier = Modifier.padding(start = 8.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = courierMenuExpanded)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                ExposedDropdownMenu(
+                    expanded = courierMenuExpanded,
+                    onDismissRequest = { courierMenuExpanded = false }
+                ) {
+                    Courier.entries.forEach { courier ->
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CourierBadge(courier = courier)
+                                    Text(courier.displayName)
+                                }
+                            },
+                            onClick = {
+                                selectedCourierCode = courier.code
+                                userManuallyPickedCourier = true
+                                courierMenuExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Optional title & notes
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Nome del pacco (opzionale)") },
+                placeholder = { Text("es. Cuffie Sony, Regalo compleanno...") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp)
+            )
+
+            OutlinedTextField(
+                value = notes,
+                onValueChange = { notes = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Note (opzionale)") },
+                placeholder = { Text("es. Negozio, codice ordine, istruzioni ritiro...") },
+                minLines = 2,
+                maxLines = 4,
+                shape = RoundedCornerShape(12.dp)
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Button(
+                onClick = {
+                    onSave(trackingNumber, selectedCourier, title, notes)
+                },
+                enabled = CourierDetector.normalize(trackingNumber).length >= 5,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text(
+                    text = "Salva e traccia spedizione",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}

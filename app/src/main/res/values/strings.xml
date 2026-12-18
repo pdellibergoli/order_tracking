@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PaccoTrack</string>
+    <string name="notification_channel_delivery_name">In consegna e ritiro</string>
+    <string name="notification_channel_delivery_desc">Avvisi prioritari quando un pacco è in consegna, pronto al ritiro o consegnato</string>
+    <string name="notification_channel_updates_name">Aggiornamenti di spedizione</string>
+    <string name="notification_channel_updates_desc">Notifiche sui nuovi movimenti e cambi di stato dei tuoi pacchi</string>
+</resources>
