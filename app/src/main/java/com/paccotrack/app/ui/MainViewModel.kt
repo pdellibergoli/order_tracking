@@ -426,6 +426,13 @@ class MainViewModel(
         }
     }
 
+    fun setDhlApiKey(key: String) {
+        viewModelScope.launch {
+            settingsRepository.setDhlApiKey(key)
+            _snackbarMessages.tryEmit("DHL API Key salvata.")
+        }
+    }
+
     fun setNotificationsEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setNotificationsEnabled(enabled) }
     }

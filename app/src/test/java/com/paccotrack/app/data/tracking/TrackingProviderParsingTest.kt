@@ -161,4 +161,65 @@ class TrackingProviderParsingTest {
         assertEquals(fp1, fp2)
         assertNotEquals(fp1, fp3)
     }
+
+    @Test
+    fun parsesDhlOfficialUnifiedApiPayload() {
+        val provider = DhlOfficialProvider(client, apiKeyProvider = { "test-dhl-key" })
+        val payload = """
+            {
+              "shipments": [
+                {
+                  "id": "7378796404",
+                  "service": "express",
+                  "estimatedTimeOfDelivery": "2026-12-19T18:00:00Z",
+                  "status": {
+                    "timestamp": "2026-12-18T09:10:00Z",
+                    "location": {
+                      "address": {
+                        "addressLocality": "MILANO",
+                        "countryCode": "IT"
+                      }
+                    },
+                    "statusCode": "transit",
+                    "status": "With delivery courier",
+                    "description": "In consegna con corriere DHL Express"
+                  },
+                  "events": [
+                    {
+                      "timestamp": "2026-12-18T09:10:00Z",
+                      "location": {
+                        "address": {
+                          "addressLocality": "MILANO",
+                          "countryCode": "IT"
+                        }
+                      },
+                      "statusCode": "transit",
+                      "status": "With delivery courier",
+                      "description": "In consegna con corriere DHL Express"
+                    },
+                    {
+                      "timestamp": "2026-12-17T22:00:00Z",
+                      "location": {
+                        "address": {
+                          "addressLocality": "LEIPZIG",
+                          "countryCode": "DE"
+                        }
+                      },
+                      "statusCode": "transit",
+                      "description": "Arrivato alla struttura di smistamento DHL"
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = provider.parseDhlResponse(payload) as TrackingFetchResult.Success
+        assertEquals(Courier.DHL, result.detectedCourier)
+        assertEquals(ShipmentStatus.OUT_FOR_DELIVERY, result.status)
+        assertEquals("MILANO, IT", result.lastLocation)
+        assertNotNull(result.estimatedDeliveryEpochMs)
+        assertEquals(2, result.events.size)
+        assertEquals("In consegna con corriere DHL Express", result.statusDetail)
+    }
 }

@@ -59,6 +59,7 @@ fun SettingsScreen(
     onAggregatorTypeChange: (AggregatorType) -> Unit,
     onSaveSeventeenTrackKey: (String) -> Unit,
     onSaveShip24Key: (String) -> Unit,
+    onSaveDhlKey: (String) -> Unit,
     onNotificationsEnabledChange: (Boolean) -> Unit,
     onSyncIntervalChange: (Int) -> Unit,
     onAutoArchiveChange: (Boolean) -> Unit,
@@ -72,6 +73,9 @@ fun SettingsScreen(
     }
     var ship24KeyInput by remember(settings.ship24ApiKey) {
         mutableStateOf(settings.ship24ApiKey)
+    }
+    var dhlKeyInput by remember(settings.dhlApiKey) {
+        mutableStateOf(settings.dhlApiKey)
     }
     var hasNotifPerm by remember {
         mutableStateOf(NotificationHelper.hasNotificationPermission(context))
@@ -233,6 +237,30 @@ fun SettingsScreen(
                     modifier = Modifier.align(Alignment.End)
                 ) {
                     Text("Salva chiave Ship24")
+                }
+            }
+
+            // Section 3b: Official DHL API Key (free tier)
+            SettingsCard(title = "DHL Express API ufficiale (gratuita)") {
+                Text(
+                    text = "Ottieni una chiave gratuita per 'Shipment Tracking - Unified' su developer.dhl.com (fino a 250 richieste/giorno) per tracciare i pacchi DHL Express direttamente da DHL.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = dhlKeyInput,
+                    onValueChange = { dhlKeyInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("DHL API Key (DHL-API-Key)") },
+                    placeholder = { Text("Incolla la tua DHL API Key...") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation()
+                )
+                OutlinedButton(
+                    onClick = { onSaveDhlKey(dhlKeyInput) },
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    Text("Salva chiave DHL")
                 }
             }
 

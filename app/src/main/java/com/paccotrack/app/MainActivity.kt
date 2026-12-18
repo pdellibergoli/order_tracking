@@ -295,6 +295,7 @@ private fun PaccoTrackRoot(
                     onAggregatorTypeChange = viewModel::setAggregatorType,
                     onSaveSeventeenTrackKey = viewModel::setSeventeenTrackApiKey,
                     onSaveShip24Key = viewModel::setShip24ApiKey,
+                    onSaveDhlKey = viewModel::setDhlApiKey,
                     onNotificationsEnabledChange = viewModel::setNotificationsEnabled,
                     onSyncIntervalChange = viewModel::setSyncIntervalMinutes,
                     onAutoArchiveChange = viewModel::setAutoArchiveDelivered,

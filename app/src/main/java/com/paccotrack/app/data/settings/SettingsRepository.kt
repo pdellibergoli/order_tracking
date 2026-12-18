@@ -23,6 +23,7 @@ data class UserSettings(
     val aggregatorType: AggregatorType = AggregatorType.SEVENTEEN_TRACK,
     val seventeenTrackApiKey: String = "",
     val ship24ApiKey: String = "",
+    val dhlApiKey: String = "",
     val notificationsEnabled: Boolean = true,
     val syncIntervalMinutes: Int = 60, // 0 = disabled, otherwise >= 15
     val autoArchiveDelivered: Boolean = true,
@@ -36,6 +37,7 @@ class SettingsRepository(private val context: Context) {
         val AGGREGATOR_TYPE = stringPreferencesKey("aggregator_type")
         val SEVENTEEN_TRACK_KEY = stringPreferencesKey("seventeen_track_api_key")
         val SHIP24_KEY = stringPreferencesKey("ship24_api_key")
+        val DHL_API_KEY = stringPreferencesKey("dhl_api_key")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         val SYNC_INTERVAL_MINUTES = intPreferencesKey("sync_interval_minutes")
         val AUTO_ARCHIVE_DELIVERED = booleanPreferencesKey("auto_archive_delivered")
@@ -48,6 +50,7 @@ class SettingsRepository(private val context: Context) {
             aggregatorType = AggregatorType.fromName(prefs[Keys.AGGREGATOR_TYPE]),
             seventeenTrackApiKey = prefs[Keys.SEVENTEEN_TRACK_KEY].orEmpty(),
             ship24ApiKey = prefs[Keys.SHIP24_KEY].orEmpty(),
+            dhlApiKey = prefs[Keys.DHL_API_KEY].orEmpty(),
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
             syncIntervalMinutes = prefs[Keys.SYNC_INTERVAL_MINUTES] ?: 60,
             autoArchiveDelivered = prefs[Keys.AUTO_ARCHIVE_DELIVERED] ?: true,
@@ -71,6 +74,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setShip24ApiKey(key: String) {
         context.settingsDataStore.edit { it[Keys.SHIP24_KEY] = key.trim() }
+    }
+
+    suspend fun setDhlApiKey(key: String) {
+        context.settingsDataStore.edit { it[Keys.DHL_API_KEY] = key.trim() }
     }
 
     suspend fun setNotificationsEnabled(enabled: Boolean) {
