@@ -275,16 +275,20 @@ fun AddParcelScreen(
                                         selectedCourierCode = suggestion.courier.code
                                         userManuallyPickedCourier = true
                                     },
-                                    leadingIcon = if (isSelected) {
-                                        {
+                                    leadingIcon = {
+                                        if (isSelected) {
                                             Icon(
                                                 imageVector = Icons.Default.Check,
                                                 contentDescription = null,
                                                 modifier = Modifier.size(16.dp)
                                             )
+                                        } else {
+                                            CourierBadge(
+                                                courier = suggestion.courier,
+                                                width = 30.dp,
+                                                height = 20.dp
+                                            )
                                         }
-                                    } else {
-                                        null
                                     },
                                     label = {
                                         Text("${suggestion.courier.displayName} • ${suggestion.confidence.labelIt}")
@@ -317,7 +321,9 @@ fun AddParcelScreen(
                     leadingIcon = {
                         CourierBadge(
                             courier = selectedCourier,
-                            modifier = Modifier.padding(start = 8.dp)
+                            width = 44.dp,
+                            height = 28.dp,
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp)
                         )
                     },
                     trailingIcon = {
@@ -340,7 +346,7 @@ fun AddParcelScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    CourierBadge(courier = courier)
+                                    CourierBadge(courier = courier, width = 44.dp, height = 28.dp)
                                     Text(courier.displayName)
                                 }
                             },

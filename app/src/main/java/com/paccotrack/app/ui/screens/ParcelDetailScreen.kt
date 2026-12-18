@@ -522,7 +522,15 @@ private fun EditParcelDialog(
                     ) {
                         Courier.entries.forEach { item ->
                             DropdownMenuItem(
-                                text = { Text(item.displayName) },
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        CourierBadge(courier = item, width = 40.dp, height = 26.dp)
+                                        Text(item.displayName)
+                                    }
+                                },
                                 onClick = {
                                     courier = item
                                     expanded = false

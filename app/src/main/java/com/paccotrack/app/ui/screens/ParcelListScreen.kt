@@ -398,6 +398,13 @@ private fun SearchAndFilterHeader(
                     FilterChip(
                         selected = filter.selectedCourier == courier,
                         onClick = { onCourierFilterToggle(courier) },
+                        leadingIcon = {
+                            com.paccotrack.app.ui.components.CourierBadge(
+                                courier = courier,
+                                width = 28.dp,
+                                height = 18.dp
+                            )
+                        },
                         label = { Text(courier.shortCode) }
                     )
                 }

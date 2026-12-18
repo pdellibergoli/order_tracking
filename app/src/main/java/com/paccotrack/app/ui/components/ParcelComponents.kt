@@ -1,6 +1,8 @@
 package com.paccotrack.app.ui.components
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -23,6 +26,7 @@ import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.Card
@@ -37,36 +41,82 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.paccotrack.app.R
 import com.paccotrack.app.domain.model.Courier
 import com.paccotrack.app.domain.model.Parcel
 import com.paccotrack.app.domain.model.ShipmentStatus
 import com.paccotrack.app.ui.theme.badgeColors
 import com.paccotrack.app.ui.util.DateFormatters
 
+@DrawableRes
+fun Courier.logoDrawableRes(): Int? = when (this) {
+    Courier.POSTE_ITALIANE -> R.drawable.ic_courier_poste_italiane
+    Courier.BRT -> R.drawable.ic_courier_brt
+    Courier.GLS -> R.drawable.ic_courier_gls
+    Courier.DHL -> R.drawable.ic_courier_dhl
+    Courier.UPS -> R.drawable.ic_courier_ups
+    Courier.FEDEX -> R.drawable.ic_courier_fedex
+    Courier.INPOST -> R.drawable.ic_courier_inpost
+    Courier.AMAZON -> R.drawable.ic_courier_amazon
+    Courier.TNT -> R.drawable.ic_courier_tnt
+    Courier.DPD -> R.drawable.ic_courier_dpd
+    Courier.CAINIAO -> R.drawable.ic_courier_cainiao
+    Courier.INTERNATIONAL_POST, Courier.OTHER -> null
+}
+
 @Composable
 fun CourierBadge(
     courier: Courier,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    width: Dp = 54.dp,
+    height: Dp = 36.dp
 ) {
-    val bgColor = Color(courier.brandColorHex)
-    val luminance = (0.299f * bgColor.red + 0.587f * bgColor.green + 0.114f * bgColor.blue)
-    val textColor = if (luminance > 0.6f) Color(0xFF1A1A1A) else Color.White
+    val logoRes = courier.logoDrawableRes()
 
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(8.dp),
-        color = bgColor
-    ) {
-        Text(
-            text = courier.shortCode,
-            color = textColor,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        )
+    if (logoRes != null) {
+        Surface(
+            modifier = modifier.size(width = width, height = height),
+            shape = RoundedCornerShape(10.dp),
+            color = Color.White,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            shadowElevation = 0.5.dp
+        ) {
+            Image(
+                painter = painterResource(id = logoRes),
+                contentDescription = courier.displayName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 3.dp, vertical = 2.dp)
+            )
+        }
+    } else {
+        val bgColor = Color(courier.brandColorHex)
+        val fallbackIcon = if (courier == Courier.INTERNATIONAL_POST) {
+            Icons.Default.Public
+        } else {
+            Icons.Default.LocalShipping
+        }
+        Surface(
+            modifier = modifier.size(width = width, height = height),
+            shape = RoundedCornerShape(10.dp),
+            color = bgColor
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Icon(
+                    imageVector = fallbackIcon,
+                    contentDescription = courier.displayName,
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
     }
 }
 
