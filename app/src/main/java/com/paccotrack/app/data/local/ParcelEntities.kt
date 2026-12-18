@@ -36,7 +36,8 @@ data class ParcelEntity(
     val notificationsMuted: Boolean = false,
     val isDemo: Boolean = false,
     val demoStage: Int = 0,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val customTrackingUrl: String? = null
 )
 
 @Entity(
@@ -91,6 +92,7 @@ data class ParcelWithEvents(
         isDemo = parcel.isDemo,
         demoStage = parcel.demoStage,
         lastError = parcel.lastError,
+        customTrackingUrl = parcel.customTrackingUrl,
         events = events
             .sortedByDescending { it.timestampEpochMs }
             .map {

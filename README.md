@@ -5,15 +5,16 @@ App Android nativa sviluppata in **Kotlin + Jetpack Compose (Material 3)** per m
 ## Funzionalità principali
 
 - **Ordinamento intelligente per consegna (`ParcelPriorityComparator`)**: mette sempre in cima alla schermata **In arrivo** i pacchi **In consegna**, seguiti da quelli **Pronti per il ritiro (Locker/Punto ritiro)**, eventuali **Eccezioni/Giacenze** e poi gli altri pacchi ordinati per **data di consegna stimata più vicina**.
-- **Suggerimento automatico dei corrieri (`CourierDetector`)**: mentre digiti, incolli o scansioni un codice tracking, l'app suggerisce in tempo reale i corrieri compatibili (con grado di confidenza) tra **Poste Italiane/SDA, BRT, GLS Italy, DHL, UPS, FedEx, InPost, Amazon Logistics, TNT, DPD, Cainiao/AliExpress e Poste Internazionali (UPU)**.
+- **Suggerimento automatico dei corrieri (`CourierDetector`) e loghi ufficiali offline**: riconosce in tempo reale i corrieri compatibili con icone ufficiali ad alta risoluzione per **Poste Italiane/SDA, BRT, GLS Italy, DHL, UPS, FedEx, InPost, Amazon Logistics, TNT, DPD, Cainiao/AliExpress e Poste Internazionali (UPU)**.
+- **Importazione ordini da Amazon.it (`AmazonImportScreen`)**: login diretto su `amazon.it` via WebView (cookie locali sul telefono, nessuna password salvata dall'app) per leggere e importare/aggiornare automaticamente gli ordini in arrivo con stato, data ETA italiana e link diretto, più connettore diretto per **Amazon Shipping Italia** (`track.amazon.it`).
 - **Scansione codice a barre / QR**: fotocamera integrata con **CameraX + ML Kit Barcode Scanning** e torcia.
 - **Incolla rapido dagli appunti**: riconosce ed estrae automaticamente codici tracking anche all'interno di SMS o email copiati negli appunti.
 - **Archivio separato**: tab dedicato per i pacchi consegnati/archiviati, con archiviazione automatica configurabile alla consegna.
-- **Ricerca, filtri e note personalizzate**: filtra per stato o corriere e assegna nome e note a ogni spedizione.
+- **Ricerca, filtri, ETA manuale e note personalizzate**: filtra per stato o corriere, imposta una data di consegna stimata o un link tracking personalizzato e assegna nome/note a ogni spedizione.
 - **Aggiornamento automatico all'apertura e in background (`WorkManager`)**: aggiorna automaticamente tutti i pacchi attivi ogni volta che apri l'app (con cooldown anti-spreco di 2 minuti, disattivabile da *Impostazioni*) e li controlla periodicamente in background (15 min – 12 ore o spento), inviando notifiche Android con canali dedicati (*In consegna / Pronto al ritiro / Consegnato*), deep-link diretto al dettaglio del pacco e silenziamento per singolo pacco.
 - **Architettura modulare dei provider di tracking**:
   - **API Aggregatore**: connettori pronti per **17TRACK API v2.2** e **Ship24 API v1** (configurabili da *Impostazioni*).
-  - **Connettori Diretti**: adattatori modulari per endpoint pubblici (Poste Italiane, InPost, GLS Italy) + link rapido al tracking ufficiale del corriere.
+  - **Connettori Diretti**: adattatori modulari per endpoint pubblici (Poste Italiane, InPost, GLS Italy, Amazon Shipping Italia) + link rapido al tracking ufficiale del corriere.
   - **Modalità Demo integrata**: simulatore realistico con avanzamento manuale degli stati per testare subito ordinamento, cronologia e notifiche senza bisogno di API key.
 
 ## Requisiti e Build

@@ -112,10 +112,21 @@ class MainViewModel(
         courier: Courier,
         title: String,
         notes: String,
+        manualEtaEpochMs: Long? = null,
+        customTrackingUrl: String? = null,
         onAdded: (Long) -> Unit
     ) {
         viewModelScope.launch {
-            when (val res = parcelRepository.addParcel(trackingNumber, courier, title, notes)) {
+            when (
+                val res = parcelRepository.addParcel(
+                    rawTrackingNumber = trackingNumber,
+                    courier = courier,
+                    title = title,
+                    notes = notes,
+                    manualEtaEpochMs = manualEtaEpochMs,
+                    customTrackingUrl = customTrackingUrl
+                )
+            ) {
                 is AddParcelResult.Success -> {
                     _snackbarMessages.tryEmit("Spedizione aggiunta!")
                     onAdded(res.parcelId)
@@ -128,6 +139,27 @@ class MainViewModel(
                     _snackbarMessages.tryEmit(res.message)
                 }
             }
+        }
+    }
+
+    fun importAmazonOrders(
+        orders: List<com.paccotrack.app.data.amazon.ImportedAmazonOrder>,
+        onCompleted: () -> Unit
+    ) {
+        viewModelScope.launch {
+            val summary = parcelRepository.upsertAmazonOrders(orders)
+            if (summary.notifications.isNotEmpty() && settings.value.notificationsEnabled) {
+                NotificationHelper.notifyParcelUpdates(appContext, summary.notifications)
+            }
+            val msg = buildString {
+                if (summary.addedCount > 0) append("${summary.addedCount} importati")
+                if (summary.addedCount > 0 && summary.updatedCount > 0) append(", ")
+                if (summary.updatedCount > 0) append("${summary.updatedCount} aggiornati")
+                if (isEmpty()) append("Nessun ordine importato.")
+                else append(" da Amazon.it!")
+            }
+            _snackbarMessages.tryEmit(msg)
+            onCompleted()
         }
     }
 
@@ -187,7 +219,7 @@ class MainViewModel(
                 NotificationHelper.notifyParcelUpdates(appContext, listOf(res.update))
                 _snackbarMessages.tryEmit("Nuovo stato: ${res.update.newStatus.labelIt}")
             } else if (res.succeeded) {
-                _snackbarMessages.tryEmit("Tracking aggiornato.")
+                _snackbarMessages.tryEmit(res.errorMessage ?: "Tracking aggiornato.")
             } else {
                 _snackbarMessages.tryEmit(res.errorMessage ?: "Impossibile aggiornare ora.")
             }
@@ -212,9 +244,23 @@ class MainViewModel(
         }
     }
 
-    fun updateParcelMetadata(parcelId: Long, title: String, notes: String, courier: Courier) {
+    fun updateParcelMetadata(
+        parcelId: Long,
+        title: String,
+        notes: String,
+        courier: Courier,
+        estimatedDeliveryEpochMs: Long? = null,
+        customTrackingUrl: String? = null
+    ) {
         viewModelScope.launch {
-            parcelRepository.updateParcelMetadata(parcelId, title, notes, courier)
+            parcelRepository.updateParcelMetadata(
+                parcelId = parcelId,
+                title = title,
+                notes = notes,
+                courier = courier,
+                estimatedDeliveryEpochMs = estimatedDeliveryEpochMs,
+                customTrackingUrl = customTrackingUrl
+            )
             _snackbarMessages.tryEmit("Dettagli aggiornati.")
         }
     }

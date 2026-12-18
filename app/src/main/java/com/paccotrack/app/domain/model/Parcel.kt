@@ -29,10 +29,14 @@ data class Parcel(
     val isDemo: Boolean = false,
     val demoStage: Int = 0,
     val lastError: String? = null,
+    val customTrackingUrl: String? = null,
     val events: List<TrackingEvent> = emptyList()
 ) {
     val displayTitle: String
         get() = title.ifBlank { "${courier.displayName} • $trackingNumber" }
+
+    val effectiveTrackingUrl: String
+        get() = customTrackingUrl?.takeIf { it.isNotBlank() } ?: courier.trackingUrl(trackingNumber)
 }
 
 enum class SuggestionConfidence(val labelIt: String, val score: Int) {

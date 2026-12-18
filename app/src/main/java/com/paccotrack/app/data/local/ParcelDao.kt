@@ -34,6 +34,9 @@ interface ParcelDao {
     @Query("SELECT * FROM parcels WHERE trackingNumber = :trackingNumber AND courierCode = :courierCode LIMIT 1")
     suspend fun findByTrackingAndCourier(trackingNumber: String, courierCode: String): ParcelEntity?
 
+    @Query("SELECT * FROM parcels WHERE trackingNumber = :trackingNumber LIMIT 1")
+    suspend fun findByTrackingNumber(trackingNumber: String): ParcelEntity?
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertParcel(parcel: ParcelEntity): Long
 
@@ -55,6 +58,23 @@ interface ParcelDao {
     @Query("UPDATE parcels SET notificationsMuted = :muted WHERE id = :parcelId")
     suspend fun setNotificationsMuted(parcelId: Long, muted: Boolean)
 
-    @Query("UPDATE parcels SET title = :title, notes = :notes, courierCode = :courierCode WHERE id = :parcelId")
-    suspend fun updateMetadata(parcelId: Long, title: String, notes: String, courierCode: String)
+    @Query(
+        """
+        UPDATE parcels
+        SET title = :title,
+            notes = :notes,
+            courierCode = :courierCode,
+            estimatedDeliveryEpochMs = :estimatedDeliveryEpochMs,
+            customTrackingUrl = :customTrackingUrl
+        WHERE id = :parcelId
+        """
+    )
+    suspend fun updateMetadata(
+        parcelId: Long,
+        title: String,
+        notes: String,
+        courierCode: String,
+        estimatedDeliveryEpochMs: Long?,
+        customTrackingUrl: String?
+    )
 }

@@ -27,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -40,6 +42,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -49,12 +53,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +74,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.paccotrack.app.data.amazon.AmazonOrderParser
 import com.paccotrack.app.domain.model.Courier
 import com.paccotrack.app.domain.model.Parcel
 import com.paccotrack.app.domain.model.ShipmentStatus
@@ -84,9 +91,16 @@ fun ParcelDetailScreen(
     parcel: Parcel?,
     onBack: () -> Unit,
     onRefresh: (advanceDemo: Boolean) -> Unit,
+    onOpenAmazonSync: (url: String) -> Unit,
     onToggleMute: (Boolean) -> Unit,
     onToggleArchive: (Boolean) -> Unit,
-    onUpdateMetadata: (title: String, notes: String, courier: Courier) -> Unit,
+    onUpdateMetadata: (
+        title: String,
+        notes: String,
+        courier: Courier,
+        estimatedDeliveryEpochMs: Long?,
+        customTrackingUrl: String?
+    ) -> Unit,
     onDelete: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
@@ -297,7 +311,7 @@ fun ParcelDetailScreen(
 
                     AssistChip(
                         onClick = {
-                            val url = parcel.courier.trackingUrl(parcel.trackingNumber)
+                            val url = parcel.effectiveTrackingUrl
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                             }.onFailure {
@@ -313,6 +327,23 @@ fun ParcelDetailScreen(
                         },
                         label = { Text("Sito corriere") }
                     )
+
+                    if (parcel.courier == Courier.AMAZON ||
+                        parcel.customTrackingUrl?.contains("amazon.it", ignoreCase = true) == true
+                    ) {
+                        AssistChip(
+                            onClick = {
+                                val target = parcel.customTrackingUrl
+                                    ?.takeIf { it.contains("amazon.it", ignoreCase = true) }
+                                    ?: AmazonOrderParser.ORDERS_URL
+                                onOpenAmazonSync(target)
+                            },
+                            leadingIcon = {
+                                CourierBadge(courier = Courier.AMAZON, width = 26.dp, height = 18.dp)
+                            },
+                            label = { Text("Aggiorna da Amazon.it") }
+                        )
+                    }
 
                     if (parcel.isDemo && parcel.status != ShipmentStatus.DELIVERED) {
                         AssistChip(
@@ -364,8 +395,8 @@ fun ParcelDetailScreen(
         EditParcelDialog(
             parcel = parcel,
             onDismiss = { showEditDialog = false },
-            onSave = { newTitle, newNotes, newCourier ->
-                onUpdateMetadata(newTitle, newNotes, newCourier)
+            onSave = { newTitle, newNotes, newCourier, newEtaMs, newCustomUrl ->
+                onUpdateMetadata(newTitle, newNotes, newCourier, newEtaMs, newCustomUrl)
                 showEditDialog = false
             }
         )
@@ -476,18 +507,21 @@ private fun TimelineEventRow(
 private fun EditParcelDialog(
     parcel: Parcel,
     onDismiss: () -> Unit,
-    onSave: (String, String, Courier) -> Unit
+    onSave: (String, String, Courier, Long?, String?) -> Unit
 ) {
     var title by remember { mutableStateOf(parcel.title) }
     var notes by remember { mutableStateOf(parcel.notes) }
     var courier by remember { mutableStateOf(parcel.courier) }
+    var etaMs by remember { mutableStateOf(parcel.estimatedDeliveryEpochMs) }
+    var customUrl by remember { mutableStateOf(parcel.customTrackingUrl.orEmpty()) }
     var expanded by remember { mutableStateOf(false) }
+    var showDatePicker by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Modifica spedizione") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -539,10 +573,51 @@ private fun EditParcelDialog(
                         }
                     }
                 }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = { showDatePicker = true },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CalendarMonth,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(etaMs?.let { DateFormatters.formatEtaBadge(it) } ?: "Imposta data stimata")
+                    }
+                    if (etaMs != null) {
+                        IconButton(onClick = { etaMs = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "Rimuovi data")
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = customUrl,
+                    onValueChange = { customUrl = it },
+                    label = { Text("Link tracking personalizzato") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(title, notes, courier) }) {
+            TextButton(
+                onClick = {
+                    onSave(
+                        title,
+                        notes,
+                        courier,
+                        etaMs,
+                        customUrl.trim().takeIf { it.isNotBlank() }
+                    )
+                }
+            ) {
                 Text("Salva")
             }
         },
@@ -552,4 +627,30 @@ private fun EditParcelDialog(
             }
         }
     )
+
+    if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = etaMs ?: System.currentTimeMillis()
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        etaMs = datePickerState.selectedDateMillis?.plus(18 * 3_600_000L)
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("OK")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Annulla")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
 }

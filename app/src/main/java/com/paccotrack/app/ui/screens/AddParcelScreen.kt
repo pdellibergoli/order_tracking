@@ -18,12 +18,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -40,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import com.paccotrack.app.domain.detection.CourierDetector
 import com.paccotrack.app.domain.model.Courier
 import com.paccotrack.app.ui.components.CourierBadge
+import com.paccotrack.app.ui.util.DateFormatters
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -62,7 +68,15 @@ fun AddParcelScreen(
     scannedCode: String?,
     onConsumeScannedCode: () -> Unit,
     onOpenScanner: () -> Unit,
-    onSave: (trackingNumber: String, courier: Courier, title: String, notes: String) -> Unit,
+    onOpenAmazonImport: () -> Unit,
+    onSave: (
+        trackingNumber: String,
+        courier: Courier,
+        title: String,
+        notes: String,
+        manualEtaEpochMs: Long?,
+        customTrackingUrl: String?
+    ) -> Unit,
     onBack: () -> Unit
 ) {
     val clipboardManager = LocalClipboardManager.current
@@ -70,6 +84,9 @@ fun AddParcelScreen(
     var trackingNumber by rememberSaveable { mutableStateOf("") }
     var title by rememberSaveable { mutableStateOf("") }
     var notes by rememberSaveable { mutableStateOf("") }
+    var customUrl by rememberSaveable { mutableStateOf("") }
+    var manualEtaMs by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showDatePicker by remember { mutableStateOf(false) }
     var selectedCourierCode by rememberSaveable { mutableStateOf<String?>(null) }
     var userManuallyPickedCourier by rememberSaveable { mutableStateOf(false) }
     var courierMenuExpanded by remember { mutableStateOf(false) }
@@ -125,6 +142,37 @@ fun AddParcelScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Direct Amazon.it login & orders import card
+            Card(
+                onClick = onOpenAmazonImport,
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CourierBadge(courier = Courier.AMAZON, width = 46.dp, height = 32.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hai ordini su Amazon.it?",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Accedi su Amazon.it e importa automaticamente i pacchi in arrivo",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             // Smart clipboard suggestion banner
             if (!clipboardCandidate.isNullOrBlank() &&
                 CourierDetector.normalize(trackingNumber) != clipboardCandidate
@@ -371,6 +419,45 @@ fun AddParcelScreen(
                 shape = RoundedCornerShape(12.dp)
             )
 
+            // Optional manual ETA picker (helpful for Amazon or carriers without ETA)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { showDatePicker = true },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CalendarMonth,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        text = manualEtaMs?.let { DateFormatters.formatEtaBadge(it) }
+                            ?: "Consegna stimata (opzionale)"
+                    )
+                }
+                if (manualEtaMs != null) {
+                    IconButton(onClick = { manualEtaMs = null }) {
+                        Icon(Icons.Default.Close, contentDescription = "Rimuovi data")
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = customUrl,
+                onValueChange = { customUrl = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Link tracking personalizzato (opzionale)") },
+                placeholder = { Text("es. link 'Condividi tracciamento' di Amazon.it") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp)
+            )
+
             OutlinedTextField(
                 value = notes,
                 onValueChange = { notes = it },
@@ -386,7 +473,14 @@ fun AddParcelScreen(
 
             Button(
                 onClick = {
-                    onSave(trackingNumber, selectedCourier, title, notes)
+                    onSave(
+                        trackingNumber,
+                        selectedCourier,
+                        title,
+                        notes,
+                        manualEtaMs,
+                        customUrl.trim().takeIf { it.isNotBlank() }
+                    )
                 },
                 enabled = CourierDetector.normalize(trackingNumber).length >= 5,
                 modifier = Modifier
@@ -400,6 +494,33 @@ fun AddParcelScreen(
                     fontWeight = FontWeight.Bold
                 )
             }
+        }
+    }
+
+    if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = manualEtaMs ?: System.currentTimeMillis()
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        // Set time to 18:00 local-ish offset so ETA countdown aligns with chosen day
+                        manualEtaMs = datePickerState.selectedDateMillis?.plus(18 * 3_600_000L)
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("Conferma")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Annulla")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
         }
     }
 }

@@ -89,7 +89,7 @@ enum class Courier(
         brandColorHex = 0xFFFF9900,
         seventeenTrackCode = 100143,
         ship24Code = "amazon-logistics",
-        supportsDirectConnector = false,
+        supportsDirectConnector = true,
         trackingUrlTemplate = "https://track.amazon.it/tracking/%s"
     ),
     TNT(

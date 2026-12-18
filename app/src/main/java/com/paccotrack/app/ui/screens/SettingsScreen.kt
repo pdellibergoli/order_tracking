@@ -60,6 +60,7 @@ fun SettingsScreen(
     onSyncIntervalChange: (Int) -> Unit,
     onAutoArchiveChange: (Boolean) -> Unit,
     onAutoRefreshOnOpenChange: (Boolean) -> Unit,
+    onOpenAmazonImport: () -> Unit,
     onSeedDemo: () -> Unit,
     onSimulateDemoAdvance: () -> Unit
 ) {
@@ -243,7 +244,22 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 4: Demo & Testing tools
+            // Section 4: Amazon.it integration
+            SettingsCard(title = "Account Amazon.it") {
+                Text(
+                    text = "Accedi direttamente su amazon.it dentro l'app per importare e aggiornare i tuoi ordini in arrivo (la sessione resta salvata solo sul telefono; nessuna password viene mai salvata da PaccoTrack).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onOpenAmazonImport,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Apri Amazon.it e importa ordini")
+                }
+            }
+
+            // Section 5: Demo & Testing tools
             SettingsCard(title = "Test rapido e Modalità Demo") {
                 Text(
                     text = "Carica 6 spedizioni realistiche (UPS, InPost, BRT, GLS, Poste, DHL) e simula l'avanzamento degli stati per testare ordinamento prioritario e notifiche.",

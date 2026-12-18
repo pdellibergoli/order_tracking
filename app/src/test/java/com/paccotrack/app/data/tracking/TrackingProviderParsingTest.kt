@@ -141,4 +141,30 @@ class TrackingProviderParsingTest {
         assertEquals(ShipmentStatus.READY_FOR_PICKUP, inpostResult.status)
         assertEquals("Milano Locker 042", inpostResult.lastLocation)
     }
+
+    @Test
+    fun parsesAmazonShippingItPublicPayloadAndNotFoundError() {
+        val direct = DirectCourierProvider(client)
+
+        val validJson = """
+            {
+              "progressTracker": "{\"errors\":[],\"summary\":{\"status\":\"OUT_FOR_DELIVERY\"},\"expectedDeliveryDate\":\"2026-12-18T20:00:00Z\"}",
+              "eventHistory": "{\"eventHistory\":[{\"eventCode\":\"OUT_FOR_DELIVERY\",\"eventTime\":\"2026-12-18T08:15:00Z\",\"location\":{\"city\":\"Milano\",\"countryCode\":\"IT\"}}]}"
+            }
+        """.trimIndent()
+        val ok = direct.parseAmazonShippingResponse(validJson) as TrackingFetchResult.Success
+        assertEquals(Courier.AMAZON, ok.detectedCourier)
+        assertEquals(ShipmentStatus.OUT_FOR_DELIVERY, ok.status)
+        assertEquals("Milano, IT", ok.lastLocation)
+        assertNotNull(ok.estimatedDeliveryEpochMs)
+
+        val notFoundJson = """
+            {
+              "progressTracker": "{\"errors\":[{\"errorCode\":\"TRACKING_ID_NOT_FOUND\",\"errorMessage\":\"INVALID TRACKING_ID\"}]}",
+              "eventHistory": null
+            }
+        """.trimIndent()
+        val err = direct.parseAmazonShippingResponse(notFoundJson)
+        assertTrue(err is TrackingFetchResult.Failure)
+    }
 }

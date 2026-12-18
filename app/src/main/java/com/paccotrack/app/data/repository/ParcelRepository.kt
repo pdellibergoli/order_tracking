@@ -1,9 +1,11 @@
 package com.paccotrack.app.data.repository
 
+import com.paccotrack.app.data.amazon.ImportedAmazonOrder
 import com.paccotrack.app.data.local.ParcelDao
 import com.paccotrack.app.data.local.ParcelEntity
 import com.paccotrack.app.data.local.TrackingEventEntity
 import com.paccotrack.app.data.settings.SettingsRepository
+import com.paccotrack.app.data.tracking.RawTrackingEvent
 import com.paccotrack.app.data.tracking.TrackingFetchResult
 import com.paccotrack.app.data.tracking.TrackingProviderMode
 import com.paccotrack.app.data.tracking.TrackingProviderOrchestrator
@@ -30,11 +32,19 @@ data class RefreshParcelResult(
     val errorMessage: String? = null
 )
 
+data class AmazonImportSummary(
+    val addedCount: Int,
+    val updatedCount: Int,
+    val notifications: List<ParcelUpdateNotification>
+)
+
 class ParcelRepository(
     private val parcelDao: ParcelDao,
     private val settingsRepository: SettingsRepository,
     private val orchestrator: TrackingProviderOrchestrator
 ) {
+
+    private val amazonOrderIdRegex = Regex("^\\d{3}-?\\d{7}-?\\d{7}$")
 
     fun observeActiveParcels(): Flow<List<Parcel>> =
         parcelDao.observeActiveParcels().map { list ->
@@ -54,6 +64,8 @@ class ParcelRepository(
         courier: Courier,
         title: String,
         notes: String = "",
+        manualEtaEpochMs: Long? = null,
+        customTrackingUrl: String? = null,
         isDemo: Boolean = false,
         initialDemoStage: Int = 1
     ): AddParcelResult {
@@ -79,9 +91,11 @@ class ParcelRepository(
                 notes = notes.trim(),
                 status = ShipmentStatus.PENDING.name,
                 statusDetail = "Recupero aggiornamenti in corso...",
+                estimatedDeliveryEpochMs = manualEtaEpochMs,
                 createdAtEpochMs = now,
                 isDemo = effectiveDemo,
-                demoStage = initialDemoStage
+                demoStage = initialDemoStage,
+                customTrackingUrl = customTrackingUrl?.trim()?.takeIf { it.isNotBlank() }
             )
         )
 
@@ -99,6 +113,18 @@ class ParcelRepository(
             ?: return RefreshParcelResult(parcelId, succeeded = false, errorMessage = "Pacco non trovato")
 
         val entity = record.parcel
+
+        // Account-protected Amazon retail orders are refreshed interactively via Amazon.it WebView
+        if (!entity.isDemo &&
+            entity.courierCode == Courier.AMAZON.code &&
+            amazonOrderIdRegex.matches(entity.trackingNumber)
+        ) {
+            return RefreshParcelResult(
+                parcelId = parcelId,
+                succeeded = true,
+                errorMessage = "Usa 'Aggiorna da Amazon.it' per sincronizzare questo ordine dal tuo account."
+            )
+        }
         val previousStatus = ShipmentStatus.fromCode(entity.status)
         val existingHashes = parcelDao.getEventHashes(parcelId).toSet()
         val settings = settingsRepository.getCurrentSettings()
@@ -228,8 +254,144 @@ class ParcelRepository(
         parcelDao.setNotificationsMuted(parcelId, muted)
     }
 
-    suspend fun updateParcelMetadata(parcelId: Long, title: String, notes: String, courier: Courier) {
-        parcelDao.updateMetadata(parcelId, title.trim(), notes.trim(), courier.code)
+    suspend fun updateParcelMetadata(
+        parcelId: Long,
+        title: String,
+        notes: String,
+        courier: Courier,
+        estimatedDeliveryEpochMs: Long?,
+        customTrackingUrl: String?
+    ) {
+        parcelDao.updateMetadata(
+            parcelId = parcelId,
+            title = title.trim(),
+            notes = notes.trim(),
+            courierCode = courier.code,
+            estimatedDeliveryEpochMs = estimatedDeliveryEpochMs,
+            customTrackingUrl = customTrackingUrl?.trim()?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    /**
+     * Imports or updates orders extracted from a logged-in Amazon.it WebView session.
+     * Existing orders are updated in place (emitting notifications if their status changed).
+     */
+    suspend fun upsertAmazonOrders(orders: List<ImportedAmazonOrder>): AmazonImportSummary {
+        val settings = settingsRepository.getCurrentSettings()
+        val now = System.currentTimeMillis()
+        var added = 0
+        var updated = 0
+        val notifications = mutableListOf<ParcelUpdateNotification>()
+
+        for (order in orders) {
+            val normalizedTracking = if (amazonOrderIdRegex.matches(order.trackingNumber)) {
+                order.trackingNumber.trim()
+            } else {
+                CourierDetector.normalize(order.trackingNumber)
+            }
+            if (normalizedTracking.length < 5) continue
+
+            val existing = parcelDao.findByTrackingNumber(normalizedTracking)
+                ?: parcelDao.findByTrackingNumber(order.orderId.trim())
+
+            val rawEvent = RawTrackingEvent(
+                timestampEpochMs = now,
+                description = order.statusText,
+                location = "Amazon.it",
+                status = order.status
+            )
+
+            if (existing == null) {
+                val shouldArchive = order.isDelivered && settings.autoArchiveDelivered
+                val parcelId = parcelDao.insertParcel(
+                    ParcelEntity(
+                        trackingNumber = normalizedTracking,
+                        courierCode = order.courier.code,
+                        title = order.title,
+                        notes = "Ordine Amazon.it #${order.orderId}",
+                        status = order.status.name,
+                        statusDetail = order.statusText,
+                        lastLocation = "Amazon.it",
+                        estimatedDeliveryEpochMs = order.estimatedDeliveryEpochMs,
+                        lastEventEpochMs = now,
+                        lastCheckedEpochMs = now,
+                        createdAtEpochMs = now,
+                        deliveredAtEpochMs = if (order.isDelivered) now else null,
+                        isArchived = shouldArchive,
+                        isDemo = false,
+                        customTrackingUrl = order.trackingUrl
+                    )
+                )
+                parcelDao.insertEvents(
+                    listOf(
+                        TrackingEventEntity(
+                            parcelId = parcelId,
+                            timestampEpochMs = now,
+                            description = order.statusText,
+                            location = "Amazon.it",
+                            statusCode = order.status.name,
+                            eventHash = rawEvent.computeHash()
+                        )
+                    )
+                )
+                added++
+                // If a real non-orderId tracking number was extracted, try enriching events right away
+                if (!amazonOrderIdRegex.matches(normalizedTracking) && order.courier != Courier.AMAZON) {
+                    refreshParcel(parcelId, emitUpdate = false)
+                }
+            } else {
+                val prevStatus = ShipmentStatus.fromCode(existing.status)
+                val statusChanged = prevStatus != order.status
+                val detailChanged = existing.statusDetail != order.statusText
+                val shouldArchive = order.isDelivered && settings.autoArchiveDelivered && !existing.isArchived
+
+                val updatedEntity = existing.copy(
+                    trackingNumber = if (!amazonOrderIdRegex.matches(normalizedTracking)) normalizedTracking else existing.trackingNumber,
+                    courierCode = if (order.courier != Courier.AMAZON) order.courier.code else existing.courierCode,
+                    title = existing.title.ifBlank { order.title },
+                    status = order.status.name,
+                    statusDetail = order.statusText,
+                    estimatedDeliveryEpochMs = order.estimatedDeliveryEpochMs ?: existing.estimatedDeliveryEpochMs,
+                    lastEventEpochMs = if (statusChanged || detailChanged) now else existing.lastEventEpochMs,
+                    lastCheckedEpochMs = now,
+                    deliveredAtEpochMs = if (order.isDelivered) (existing.deliveredAtEpochMs ?: now) else existing.deliveredAtEpochMs,
+                    isArchived = if (shouldArchive) true else existing.isArchived,
+                    customTrackingUrl = order.trackingUrl ?: existing.customTrackingUrl,
+                    lastError = null
+                )
+                parcelDao.updateParcel(updatedEntity)
+
+                if (statusChanged || detailChanged) {
+                    parcelDao.insertEvents(
+                        listOf(
+                            TrackingEventEntity(
+                                parcelId = existing.id,
+                                timestampEpochMs = now,
+                                description = order.statusText,
+                                location = "Amazon.it",
+                                statusCode = order.status.name,
+                                eventHash = rawEvent.computeHash()
+                            )
+                        )
+                    )
+                    if (!existing.notificationsMuted) {
+                        notifications += ParcelUpdateNotification(
+                            parcelId = existing.id,
+                            parcelTitle = updatedEntity.title.ifBlank { order.title },
+                            trackingNumber = updatedEntity.trackingNumber,
+                            courier = Courier.fromCode(updatedEntity.courierCode),
+                            previousStatus = prevStatus,
+                            newStatus = order.status,
+                            latestEventDescription = order.statusText,
+                            latestLocation = "Amazon.it"
+                        )
+                    }
+                }
+                updated++
+            }
+        }
+
+        return AmazonImportSummary(addedCount = added, updatedCount = updated, notifications = notifications)
     }
 
     suspend fun deleteParcel(parcelId: Long) {

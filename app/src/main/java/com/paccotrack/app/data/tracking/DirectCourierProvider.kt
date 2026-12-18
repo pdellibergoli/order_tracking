@@ -41,6 +41,7 @@ class DirectCourierProvider(
                 Courier.POSTE_ITALIANE -> fetchPosteItaliane(request.trackingNumber)
                 Courier.INPOST -> fetchInPost(request.trackingNumber)
                 Courier.GLS -> fetchGlsItaly(request.trackingNumber)
+                Courier.AMAZON -> fetchAmazonShippingIt(request.trackingNumber)
                 else -> TrackingFetchResult.NotSupported(
                     "Nessun connettore diretto per ${request.courier.displayName}. Configura un'API aggregatore (17TRACK / Ship24) o usa il link ufficiale."
                 )
@@ -271,5 +272,152 @@ class DirectCourierProvider(
         "ready_to_pickup" -> "Pronto per il ritiro nel Locker InPost"
         "delivered" -> "Pacco ritirato / consegnato"
         else -> raw.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    }
+
+    private fun fetchAmazonShippingIt(trackingNumber: String): TrackingFetchResult {
+        // Retail Amazon Order IDs (e.g. 405-1234567-8901234) are synced via Amazon.it WebView login
+        if (Regex("^\\d{3}-?\\d{7}-?\\d{7}$").matches(trackingNumber)) {
+            return TrackingFetchResult.Failure(
+                "Ordine Amazon.it protetto da account: usa 'Aggiorna da Amazon.it' per leggere lo stato aggiornato."
+            )
+        }
+
+        return try {
+            val req = Request.Builder()
+                .url("https://track.amazon.it/api/tracker/$trackingNumber")
+                .addHeader("User-Agent", userAgent)
+                .addHeader("Accept", "application/json")
+                .addHeader("Referer", "https://track.amazon.it/tracking/$trackingNumber")
+                .get()
+                .build()
+
+            httpClient.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return TrackingFetchResult.Failure(
+                        "Amazon Shipping ha risposto HTTP ${response.code}. Usa 'Importa da Amazon.it' se è un ordine protetto da login."
+                    )
+                }
+                val body = response.body?.string().orEmpty()
+                parseAmazonShippingResponse(body)
+            }
+        } catch (e: Exception) {
+            TrackingFetchResult.Failure(
+                "Connettore Amazon Shipping non raggiungibile: ${e.localizedMessage ?: "errore di rete"}"
+            )
+        }
+    }
+
+    internal fun parseAmazonShippingResponse(body: String): TrackingFetchResult {
+        val root = json.parseToJsonElement(body).jsonObject
+
+        // progressTracker and eventHistory are JSON-encoded strings inside the outer JSON object
+        val progressRaw = root["progressTracker"]?.jsonPrimitive?.contentOrNull
+        val progressObj = progressRaw?.takeIf { it.trimStart().startsWith("{") }?.let {
+            runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull()
+        }
+
+        val errors = progressObj?.get("errors")?.jsonArray
+        if (errors != null && errors.isNotEmpty()) {
+            val errCode = errors.firstOrNull()?.jsonObject?.get("errorCode")?.jsonPrimitive?.contentOrNull
+            if (errCode == "TRACKING_ID_NOT_FOUND") {
+                return TrackingFetchResult.Failure(
+                    "Codice non trovato su track.amazon.it (se è un ordine retail Amazon.it protetto da account, usa 'Importa da Amazon.it')."
+                )
+            }
+        }
+
+        val summaryStatus = progressObj
+            ?.get("summary")?.jsonObject
+            ?.get("status")?.jsonPrimitive?.contentOrNull
+        val etaRaw = progressObj?.get("expectedDeliveryDate")?.jsonPrimitive?.contentOrNull
+        val etaMs = TrackingDateParser.parseToEpochMs(etaRaw)
+
+        val eventHistoryRaw = root["eventHistory"]?.jsonPrimitive?.contentOrNull
+        val historyObj = eventHistoryRaw?.takeIf { it.trimStart().startsWith("{") }?.let {
+            runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull()
+        }
+        val historyArray = historyObj?.get("eventHistory")?.jsonArray ?: JsonArray(emptyList())
+
+        val events = historyArray.mapNotNull { elem ->
+            val obj = elem.jsonObject
+            val eventCode = obj["eventCode"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val statusSummary = obj["statusSummary"]?.jsonObject
+            val locDesc = statusSummary?.get("localisedStringId")?.jsonPrimitive?.contentOrNull
+            val rawDesc = obj["description"]?.jsonPrimitive?.contentOrNull
+                ?: mapAmazonEventDescription(eventCode, locDesc)
+            val timeStr = obj["eventTime"]?.jsonPrimitive?.contentOrNull
+            val locObj = obj["location"]?.jsonObject
+            val city = locObj?.get("city")?.jsonPrimitive?.contentOrNull
+            val state = locObj?.get("state")?.jsonPrimitive?.contentOrNull
+            val country = locObj?.get("countryCode")?.jsonPrimitive?.contentOrNull
+            val location = listOfNotNull(city, state, country)
+                .filter { it.isNotBlank() }
+                .joinToString(", ")
+                .ifBlank { null }
+
+            RawTrackingEvent(
+                timestampEpochMs = TrackingDateParser.parseToEpochMs(timeStr) ?: System.currentTimeMillis(),
+                description = rawDesc,
+                location = location,
+                status = mapAmazonStatus(eventCode, rawDesc)
+            )
+        }.sortedByDescending { it.timestampEpochMs }
+
+        if (events.isEmpty() && summaryStatus.isNullOrBlank()) {
+            return TrackingFetchResult.Failure(
+                "Nessun dato pubblico disponibile su track.amazon.it. Usa 'Importa da Amazon.it' per leggere lo stato dal tuo account."
+            )
+        }
+
+        val mappedStatus = mapAmazonStatus(summaryStatus, events.firstOrNull()?.description)
+        val detail = events.firstOrNull()?.description ?: mappedStatus.labelIt
+        val lastLocation = events.firstOrNull { !it.location.isNullOrBlank() }?.location
+
+        return TrackingFetchResult.Success(
+            status = mappedStatus,
+            statusDetail = detail,
+            lastLocation = lastLocation,
+            estimatedDeliveryEpochMs = etaMs,
+            events = events,
+            detectedCourier = Courier.AMAZON,
+            providerName = "Amazon Shipping IT"
+        )
+    }
+
+    private fun mapAmazonStatus(code: String?, description: String?): ShipmentStatus {
+        val c = code.orEmpty().lowercase()
+        val d = description.orEmpty().lowercase()
+        return when {
+            c.contains("delivered") || d.contains("consegnat") -> ShipmentStatus.DELIVERED
+            c.contains("out_for_delivery") || c.contains("outfordelivery") || d.contains("in consegna") ->
+                ShipmentStatus.OUT_FOR_DELIVERY
+            c.contains("ready_for_pickup") || c.contains("pickup") || d.contains("ritiro") || d.contains("locker") ->
+                ShipmentStatus.READY_FOR_PICKUP
+            c.contains("delay") || c.contains("exception") || c.contains("undeliverable") ||
+                c.contains("delivery_attempted") || d.contains("ritardo") || d.contains("tentativo") ->
+                ShipmentStatus.EXCEPTION
+            c.contains("in_transit") || c.contains("intransit") || c.contains("departed") ||
+                c.contains("arrived") || c.contains("picked_up") || c.contains("pickup_done") ->
+                ShipmentStatus.IN_TRANSIT
+            c.contains("ready_for_receive") || c.contains("manifest") || c.contains("created") ||
+                c.contains("ordered") -> ShipmentStatus.INFO_RECEIVED
+            else -> inferItalianStatus(d)
+        }
+    }
+
+    private fun mapAmazonEventDescription(eventCode: String, localizedId: String?): String {
+        val key = (eventCode.ifBlank { localizedId.orEmpty() }).lowercase()
+        return when {
+            key.contains("delivered") -> "Pacco consegnato da Amazon"
+            key.contains("out_for_delivery") || key.contains("outfordelivery") -> "In consegna oggi con corriere Amazon"
+            key.contains("arrived") -> "Arrivato al centro di distribuzione Amazon"
+            key.contains("departed") -> "Partito dal centro di smistamento Amazon"
+            key.contains("pickup_done") || key.contains("picked_up") -> "Pacco ritirato dal corriere Amazon"
+            key.contains("ready_for_receive") || key.contains("manifest") -> "Spedizione creata — in preparazione"
+            key.contains("delivery_attempted") -> "Tentativo di consegna effettuato"
+            key.contains("delay") -> "Spedizione in ritardo"
+            else -> eventCode.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }
+                .ifBlank { "Aggiornamento spedizione Amazon" }
+        }
     }
 }

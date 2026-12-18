@@ -44,10 +44,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.paccotrack.app.data.amazon.AmazonOrderParser
 import com.paccotrack.app.notifications.NotificationHelper
 import com.paccotrack.app.ui.MainViewModel
 import com.paccotrack.app.ui.screens.ActiveParcelsScreen
 import com.paccotrack.app.ui.screens.AddParcelScreen
+import com.paccotrack.app.ui.screens.AmazonImportScreen
 import com.paccotrack.app.ui.screens.ArchivedParcelsScreen
 import com.paccotrack.app.ui.screens.BarcodeScannerScreen
 import com.paccotrack.app.ui.screens.ParcelDetailScreen
@@ -99,6 +101,7 @@ private object Routes {
     const val SETTINGS = "settings"
     const val ADD = "add"
     const val SCANNER = "scanner"
+    const val AMAZON_IMPORT = "amazon_import"
     const val DETAIL = "detail/{parcelId}"
     fun detail(parcelId: Long) = "detail/$parcelId"
 }
@@ -123,6 +126,12 @@ private fun PaccoTrackRoot(
     val settings by viewModel.settings.collectAsState()
 
     var pendingScannedCode by remember { mutableStateOf<String?>(null) }
+    var amazonTargetUrl by remember { mutableStateOf(AmazonOrderParser.ORDERS_URL) }
+
+    fun openAmazonImporter(url: String = AmazonOrderParser.ORDERS_URL) {
+        amazonTargetUrl = url
+        navController.navigate(Routes.AMAZON_IMPORT)
+    }
 
     // Request notification permission politely on Android 13+
     val notifLauncher = rememberLauncherForActivityResult(
@@ -246,6 +255,7 @@ private fun PaccoTrackRoot(
                     onRefreshAll = { viewModel.refreshAllActive(advanceDemo = false) },
                     onSimulateDemoStep = { viewModel.refreshAllActive(advanceDemo = true) },
                     onSeedDemo = viewModel::seedDemoParcels,
+                    onImportAmazon = { openAmazonImporter() },
                     onAddClick = { navController.navigate(Routes.ADD) },
                     onParcelClick = { id -> navController.navigate(Routes.detail(id)) }
                 )
@@ -274,6 +284,7 @@ private fun PaccoTrackRoot(
                     onSyncIntervalChange = viewModel::setSyncIntervalMinutes,
                     onAutoArchiveChange = viewModel::setAutoArchiveDelivered,
                     onAutoRefreshOnOpenChange = viewModel::setAutoRefreshOnOpen,
+                    onOpenAmazonImport = { openAmazonImporter() },
                     onSeedDemo = viewModel::seedDemoParcels,
                     onSimulateDemoAdvance = { viewModel.refreshAllActive(advanceDemo = true) }
                 )
@@ -284,8 +295,16 @@ private fun PaccoTrackRoot(
                     scannedCode = pendingScannedCode,
                     onConsumeScannedCode = { pendingScannedCode = null },
                     onOpenScanner = { navController.navigate(Routes.SCANNER) },
-                    onSave = { code, courier, title, notes ->
-                        viewModel.addParcel(code, courier, title, notes) { parcelId ->
+                    onOpenAmazonImport = { openAmazonImporter() },
+                    onSave = { code, courier, title, notes, manualEta, customUrl ->
+                        viewModel.addParcel(
+                            trackingNumber = code,
+                            courier = courier,
+                            title = title,
+                            notes = notes,
+                            manualEtaEpochMs = manualEta,
+                            customTrackingUrl = customUrl
+                        ) { parcelId ->
                             navController.popBackStack()
                             navController.navigate(Routes.detail(parcelId))
                         }
@@ -304,6 +323,24 @@ private fun PaccoTrackRoot(
                 )
             }
 
+            composable(Routes.AMAZON_IMPORT) {
+                AmazonImportScreen(
+                    initialUrl = amazonTargetUrl,
+                    onImportOrders = { orders ->
+                        viewModel.importAmazonOrders(orders) {
+                            navController.navigate(Routes.ACTIVE) {
+                                popUpTo(Routes.ACTIVE) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        }
+                    },
+                    onShowMessage = { msg ->
+                        coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                    },
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
             composable(
                 route = Routes.DETAIL,
                 arguments = listOf(navArgument("parcelId") { type = NavType.LongType })
@@ -316,10 +353,11 @@ private fun PaccoTrackRoot(
                     parcel = parcel,
                     onBack = { navController.popBackStack() },
                     onRefresh = { advanceDemo -> viewModel.refreshSingleParcel(parcelId, advanceDemo) },
+                    onOpenAmazonSync = { url -> openAmazonImporter(url) },
                     onToggleMute = { muted -> viewModel.setNotificationsMuted(parcelId, muted) },
                     onToggleArchive = { archived -> viewModel.setArchived(parcelId, archived) },
-                    onUpdateMetadata = { title, notes, courier ->
-                        viewModel.updateParcelMetadata(parcelId, title, notes, courier)
+                    onUpdateMetadata = { title, notes, courier, etaMs, customUrl ->
+                        viewModel.updateParcelMetadata(parcelId, title, notes, courier, etaMs, customUrl)
                     },
                     onDelete = {
                         viewModel.deleteParcel(parcelId) {

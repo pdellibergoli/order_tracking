@@ -69,6 +69,7 @@ fun ActiveParcelsScreen(
     onRefreshAll: () -> Unit,
     onSimulateDemoStep: () -> Unit,
     onSeedDemo: () -> Unit,
+    onImportAmazon: () -> Unit,
     onAddClick: () -> Unit,
     onParcelClick: (Long) -> Unit
 ) {
@@ -122,6 +123,13 @@ fun ActiveParcelsScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onImportAmazon) {
+                        com.paccotrack.app.ui.components.CourierBadge(
+                            courier = Courier.AMAZON,
+                            width = 30.dp,
+                            height = 24.dp
+                        )
+                    }
                     if (hasDemoParcels) {
                         IconButton(onClick = onSimulateDemoStep) {
                             Icon(
@@ -157,6 +165,7 @@ fun ActiveParcelsScreen(
             if (allActiveCount == 0) {
                 EmptyActiveState(
                     onAddClick = onAddClick,
+                    onImportAmazon = onImportAmazon,
                     onSeedDemo = onSeedDemo
                 )
             } else {
@@ -416,6 +425,7 @@ private fun SearchAndFilterHeader(
 @Composable
 private fun EmptyActiveState(
     onAddClick: () -> Unit,
+    onImportAmazon: () -> Unit,
     onSeedDemo: () -> Unit
 ) {
     Box(
@@ -441,7 +451,7 @@ private fun EmptyActiveState(
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Aggiungi un codice tracking (anche da appunti o codice a barre): PaccoTrack riconosce automaticamente il corriere, mette in alto i pacchi in consegna e ti avvisa ad ogni aggiornamento.",
+                text = "Aggiungi un codice tracking (anche da appunti o codice a barre) oppure importa i tuoi ordini direttamente da Amazon.it.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -454,6 +464,18 @@ private fun EmptyActiveState(
                 Icon(Icons.Default.Add, contentDescription = null)
                 Spacer(modifier = Modifier.size(8.dp))
                 Text("Aggiungi il primo pacco")
+            }
+            OutlinedButton(
+                onClick = onImportAmazon,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                com.paccotrack.app.ui.components.CourierBadge(
+                    courier = Courier.AMAZON,
+                    width = 28.dp,
+                    height = 20.dp
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Text("Importa ordini da Amazon.it")
             }
             OutlinedButton(
                 onClick = onSeedDemo,
